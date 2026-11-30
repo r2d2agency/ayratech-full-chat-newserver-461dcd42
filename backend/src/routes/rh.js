@@ -1306,6 +1306,9 @@ function buildCartaoDay(row, { employee, organizationSchedule, tolerance, closur
   const date = toCharLocal(row.date) || String(row.date || '').slice(0, 10);
   const punches = Array.isArray(row.punches) ? row.punches : [];
   const isoDow = row.iso_dow || isoDowOf(row.date);
+  // Fechamento mensal fecha tudo; fechamento parcial fecha só até closed_through.
+  const dayClosed = Boolean(closure?.closed) &&
+    (!closure?.closed_through || date <= String(closure.closed_through).slice(0, 10));
 
   const sched = resolveDaySchedule({
     scale: { entry_time: row.entry_time, exit_time: row.exit_time, break_minutes: row.break_minutes, workdays: row.workdays },
@@ -1356,7 +1359,7 @@ function buildCartaoDay(row, { employee, organizationSchedule, tolerance, closur
           expected: formatHHMM(subtractBreak(exit > entry ? exit - entry : 0, sched.breakMinutes)),
           expectedMinutes: 0,
           schedule: { entry: formatHHMM(entry), exit: formatHHMM(exit), name: row.schedule_name || null, source: sched.source },
-          closed: Boolean(closure?.closed),
+          closed: dayClosed,
         };
       }
     }
@@ -1400,7 +1403,7 @@ function buildCartaoDay(row, { employee, organizationSchedule, tolerance, closur
         expected: expMin ? formatHHMM(expMin) : '--',
         expectedMinutes: 0,
         schedule: { entry: formatHHMM(entry), exit: formatHHMM(exit), name: row.schedule_name || null, source: sched.source },
-        closed: Boolean(closure?.closed),
+        closed: dayClosed,
       };
     }
   }
@@ -1427,7 +1430,7 @@ function buildCartaoDay(row, { employee, organizationSchedule, tolerance, closur
         expected: formatHHMM(subtractBreak(exit > entry ? exit - entry : 0, sched.breakMinutes)),
         expectedMinutes: 0,
         schedule: { entry: formatHHMM(entry), exit: formatHHMM(exit), name: row.schedule_name || null, source: sched.source },
-        closed: Boolean(closure?.closed),
+        closed: dayClosed,
       };
     }
   }
@@ -1467,7 +1470,7 @@ function buildCartaoDay(row, { employee, organizationSchedule, tolerance, closur
     worked: punches.length ? formatHHMM(balance.workedMinutes) : '--',
     credit: balance.creditMinutes ? formatHHMM(balance.creditMinutes) : '--',
     debit: balance.debitMinutes ? formatHHMM(balance.debitMinutes) : '--',
-    closed: Boolean(closure?.closed),
+    closed: dayClosed,
   };
 }
 
@@ -1603,6 +1606,8 @@ async function ensureCartaoSchema() {
           UNIQUE (employee_id, reference_month)
         )
       `);
+      // Fechamento parcial: permite fechar o ponto até um dia específico do mês.
+      await query(`ALTER TABLE rh_period_closures ADD COLUMN IF NOT EXISTS closed_through DATE`);
       await query(`CREATE INDEX IF NOT EXISTS idx_rh_period_closures ON rh_period_closures(employee_id, reference_month)`);
     })().catch((error) => {
       logError('rh.ponto.cartao.schema', error);
@@ -1732,7 +1737,7 @@ router.get('/ponto/cartao', async (req, res) => {
     const tolerance = await getCartaoTolerance(orgId, employee_id);
 
     const closedRes = await query(
-      `SELECT reference_month, closed, closed_at, reopened_at
+      `SELECT reference_month, closed, closed_through, closed_at, reopened_at
          FROM rh_period_closures
         WHERE organization_id = $1 AND employee_id = $2 AND reference_month = ANY($3::varchar[])
         ORDER BY reference_month`,
@@ -1941,8 +1946,10 @@ router.get('/ponto/cartao/audit', async (req, res) => {
 });
 
 // POST /ponto/cartao/period-close — fecha ou reabre o mês de um colaborador.
+// Aceita fechamento parcial via closed_through (YYYY-MM-DD): fecha o mês até
+// aquele dia. Sem closed_through, mantém o comportamento atual (mês inteiro).
 router.post('/ponto/cartao/period-close', async (req, res) => {
-  const { employee_id, reference_month, closed } = req.body || {};
+  const { employee_id, reference_month, closed, closed_through } = req.body || {};
   if (!employee_id) return res.status(400).json({ error: 'employee_id obrigatório' });
   if (!/^\d{4}-\d{2}$/.test(String(reference_month || ''))) {
     return res.status(400).json({ error: 'reference_month deve estar no formato YYYY-MM' });
@@ -1950,6 +1957,14 @@ router.post('/ponto/cartao/period-close', async (req, res) => {
   const m = Number(String(reference_month).slice(5, 7));
   if (m < 1 || m > 12) return res.status(400).json({ error: 'Mês inválido' });
   const shouldClose = closed !== false;
+  const rawClosedThrough = closed_through == null || closed_through === '' || closed_through === 'null' ? null : String(closed_through);
+  let closedThrough = null;
+  if (shouldClose && rawClosedThrough) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(rawClosedThrough) || !rawClosedThrough.startsWith(String(reference_month))) {
+      return res.status(400).json({ error: 'closed_through deve ser YYYY-MM-DD dentro do mês fechado' });
+    }
+    closedThrough = rawClosedThrough;
+  }
 
   try {
     const orgId = req.query.org_id || await getUserOrgId(req.userId);
@@ -1965,15 +1980,16 @@ router.post('/ponto/cartao/period-close', async (req, res) => {
 
     await query(
       `INSERT INTO rh_period_closures
-         (organization_id, employee_id, reference_month, closed, closed_by, closed_at, reopened_by, reopened_at)
-       VALUES ($1, $2, $3, $4, $5, CASE WHEN $4 THEN NOW() ELSE NULL END, $6, CASE WHEN $4 THEN NULL ELSE NOW() END)
+         (organization_id, employee_id, reference_month, closed, closed_through, closed_by, closed_at, reopened_by, reopened_at)
+       VALUES ($1, $2, $3, $4, $5::date, $6, CASE WHEN $4 THEN NOW() ELSE NULL END, $7, CASE WHEN $4 THEN NULL ELSE NOW() END)
        ON CONFLICT (employee_id, reference_month) DO UPDATE
          SET closed = EXCLUDED.closed,
+             closed_through = CASE WHEN EXCLUDED.closed THEN EXCLUDED.closed_through ELSE NULL END,
              closed_by = CASE WHEN EXCLUDED.closed THEN EXCLUDED.closed_by ELSE rh_period_closures.closed_by END,
              closed_at = CASE WHEN EXCLUDED.closed THEN NOW() ELSE rh_period_closures.closed_at END,
              reopened_by = CASE WHEN EXCLUDED.closed THEN NULL ELSE EXCLUDED.reopened_by END,
              reopened_at = CASE WHEN EXCLUDED.closed THEN NULL ELSE NOW() END`,
-      [orgId, employee_id, reference_month, shouldClose, req.userId, req.userId]
+      [orgId, employee_id, reference_month, shouldClose, closedThrough, req.userId, req.userId]
     );
 
     await auditLog(

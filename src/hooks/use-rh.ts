@@ -474,7 +474,7 @@ export function useCartaoPontoAudit(filters?: { employee_id?: string; date?: str
 export function usePeriodClose() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (payload: { employee_id: string; reference_month: string; closed: boolean }) =>
+    mutationFn: (payload: { employee_id: string; reference_month: string; closed: boolean; closed_through?: string | null }) =>
       api<{ ok: boolean; closed: boolean }>('/api/rh/ponto/cartao/period-close', {
         method: 'POST',
         body: payload,

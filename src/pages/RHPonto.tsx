@@ -272,11 +272,16 @@ export default function RHPonto() {
   };
 
   const toggleCartaoPeriod = (closed: boolean) => {
+    // Fecha até a última data visível no filtro (ex.: 27), não necessariamente
+    // até o fim do mês. Para reabrir, basta reabrir o mês inteiro.
     const reference_month = cartaoEndDate.slice(0, 7);
+    const closed_through = closed && cartaoEndDate.startsWith(reference_month) ? cartaoEndDate : null;
     periodCloseMut.mutate(
-      { employee_id: cartaoEmployee, reference_month, closed },
+      { employee_id: cartaoEmployee, reference_month, closed, closed_through },
       {
-        onSuccess: () => toast({ title: closed ? `Mês ${reference_month} fechado` : `Mês ${reference_month} reaberto` }),
+        onSuccess: () => toast({
+          title: closed ? `Ponto fechado até ${closed_through ? closed_through.split('-').reverse().join('/') : 'o fim do mês'}` : `Período ${reference_month} reaberto`,
+        }),
         onError: (e: any) => toast({ title: "Erro", description: e?.message, variant: "destructive" }),
       },
     );
