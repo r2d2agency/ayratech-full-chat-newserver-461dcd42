@@ -142,15 +142,29 @@ export function workedMinutes(punches, { tolerance = 0, expectedEntry = null, ex
     }
   }
 
-  // 4. Last resort: first → last, but only when the day actually ends on an exit
-  //    punch. A day whose last punch is an interval break is not closed.
-  if (list.length >= 2) {
-    const lastType = list[list.length - 1]?.punch_type;
-    if (lastType === 'saida' || lastType === 'extraordinaria') {
-      const a = punchMinutes(list[0]);
-      const d = punchMinutes(list[list.length - 1]);
-      if (a != null && d != null && d > a) return d - a;
-    }
+  // 4. Períodos iniciados mas não fechados: o tempo trabalhado até a última
+  //    batida existe mesmo sem retorno/saída final. Um dia com entrada +
+  //    saída_intervalo (ex.: 07:26 → 13:14) não pode virar 00:00 só porque o
+  //    promotor não bateu o retorno. Contamos cada período iniciado; o tempo
+  //    do intervalo não é somado (a última batida é justamente a saída dele).
+  const morningEnd = saidaInt || retorno || saida || list[list.length - 1];
+  if (entrada && morningEnd) {
+    const a = punchMinutes(entrada);
+    const b = punchMinutes(morningEnd);
+    if (a != null && b != null && b > a) total += b - a;
+  }
+  if (retorno) {
+    const afternoonEnd = saida || list[list.length - 1];
+    const c = punchMinutes(retorno);
+    const d = punchMinutes(afternoonEnd);
+    if (c != null && d != null && d > c) total += d - c;
+  }
+
+  // 5. Sequência genérica sem tipos reconhecidos: primeira → última.
+  if (total === 0 && list.length >= 2) {
+    const a = punchMinutes(list[0]);
+    const d = punchMinutes(list[list.length - 1]);
+    if (a != null && d != null && d > a) total = d - a;
   }
 
   return total;
