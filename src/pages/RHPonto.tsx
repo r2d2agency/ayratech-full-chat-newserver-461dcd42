@@ -213,7 +213,7 @@ export default function RHPonto() {
     return getPeriodDates(cartaoPreset);
   }, [cartaoPreset, cartaoStart, cartaoEnd]);
 
-  const { data: cartao, isLoading: loadingCartao } = useCartaoPonto({
+  const { data: cartao, isLoading: loadingCartao, isFetching: refreshingCartao, refetch: refetchCartao } = useCartaoPonto({
     employee_id: cartaoEmployee || undefined,
     start: cartaoStartDate,
     end: cartaoEndDate,
@@ -285,6 +285,21 @@ export default function RHPonto() {
         onError: (e: any) => toast({ title: "Erro", description: e?.message, variant: "destructive" }),
       },
     );
+  };
+
+  const exportCartaoPdf = async () => {
+    try {
+      const result = await refetchCartao();
+      if (result.isError || !result.data) {
+        const description = result.error instanceof Error ? result.error.message : undefined;
+        toast({ title: "Não foi possível carregar os dados atualizados do cartão", description, variant: "destructive" });
+        return;
+      }
+      exportCartaoPontoPdf(result.data);
+    } catch (err) {
+      const description = err instanceof Error ? err.message : undefined;
+      toast({ title: "Não foi possível gerar o PDF", description, variant: "destructive" });
+    }
   };
 
   const [punchDialogOpen, setPunchDialogOpen] = useState(false);
@@ -705,8 +720,8 @@ export default function RHPonto() {
                   <div className="flex gap-2">
                     <Button
                       variant="outline"
-                      disabled={!cartao || loadingCartao}
-                      onClick={() => { try { exportCartaoPontoPdf(cartao); } catch { toast({ title: "Não foi possível gerar o PDF", variant: "destructive" }); } }}
+                      disabled={!cartao || loadingCartao || refreshingCartao}
+                      onClick={() => { void exportCartaoPdf(); }}
                     ><Download className="h-4 w-4" /> PDF</Button>
                     <Button
                       variant="outline"
