@@ -30,6 +30,7 @@ const REASONS = [
 
 // Modalidades sem cumprimento de aviso prévio
 const NO_NOTICE_REASONS = ["fim_exp_colaborador", "fim_exp_empresa"];
+const EMPLOYEE_INDEMNIFIED_NOTICE = "indenizado_empregado";
 
 const DEFAULT_CHECKLIST = [
   { key: "crachá", label: "Crachá / ID funcional", checked: false },
@@ -101,11 +102,16 @@ export default function RHDemissao() {
     if (!emp) return;
     try {
       const noNotice = NO_NOTICE_REASONS.includes(form.reason_code);
+      const noticeType = noNotice
+        ? "dispensado"
+        : form.reason_code === "pedido_colaborador" && form.notice_type === EMPLOYEE_INDEMNIFIED_NOTICE
+          ? EMPLOYEE_INDEMNIFIED_NOTICE
+          : form.notice_type;
       await create.mutateAsync({
         employee_id: emp.id,
         termination_date: form.termination_date,
         reason_code: form.reason_code,
-        notice_type: noNotice ? "dispensado" : form.notice_type,
+        notice_type: noticeType,
         notice_start: noNotice ? null : (form.notice_start || null),
         notice_end: noNotice ? null : (form.notice_end || null),
         last_worked_date: form.last_worked_date || null,
@@ -118,8 +124,8 @@ export default function RHDemissao() {
         notice_indemnity: noNotice ? 0 : Number(form.notice_indemnity || 0),
         fgts_fine: Number(form.fgts_fine || 0),
         other_credits: Number(form.other_credits || 0),
-        other_debits: Number(form.other_debits || 0),
-        total_net: Number(form.total_net || 0),
+        other_debits: Number(form.other_debits || 0) + noticeDebit,
+        total_net: totalCalc,
         checklist,
         notes: form.notes,
       });
@@ -133,9 +139,12 @@ export default function RHDemissao() {
   if (!emp) return <div className="container py-8">Carregando colaborador…</div>;
 
   const fmt = (v: any) => `R$ ${Number(v || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const noticeDebit = form.reason_code === "pedido_colaborador" && form.notice_type === EMPLOYEE_INDEMNIFIED_NOTICE
+    ? Number(emp.salary || 0)
+    : 0;
   const totalCalc = Number(form.salary_balance || 0) + Number(form.vacation_due || 0) + Number(form.vacation_proportional || 0) +
     Number(form.vacation_bonus || 0) + Number(form.thirteenth_proportional || 0) + Number(form.notice_indemnity || 0) +
-    Number(form.fgts_fine || 0) + Number(form.other_credits || 0) - Number(form.other_debits || 0);
+    Number(form.fgts_fine || 0) + Number(form.other_credits || 0) - Number(form.other_debits || 0) - noticeDebit;
 
   return (
     <div className="container max-w-4xl py-8 space-y-6">
@@ -169,7 +178,12 @@ export default function RHDemissao() {
           <h2 className="text-xl font-semibold">Motivo e data do desligamento</h2>
           <div className="grid md:grid-cols-2 gap-4">
             <div><Label>Motivo *</Label>
-              <Select value={form.reason_code} onValueChange={v => setField("reason_code", v)}>
+              <Select value={form.reason_code} onValueChange={v => {
+                setField("reason_code", v);
+                if (v !== "pedido_colaborador" && form.notice_type === EMPLOYEE_INDEMNIFIED_NOTICE) {
+                  setField("notice_type", "indenizado");
+                }
+              }}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>{REASONS.map(r => <SelectItem key={r.code} value={r.code}>{r.label}</SelectItem>)}</SelectContent>
               </Select>
@@ -203,9 +217,19 @@ export default function RHDemissao() {
                     <SelectItem value="indenizado">Indenizado (pago sem trabalhar)</SelectItem>
                     <SelectItem value="trabalhado">Trabalhado (cumprido no serviço)</SelectItem>
                     <SelectItem value="dispensado">Dispensado</SelectItem>
+                    {form.reason_code === "pedido_colaborador" && (
+                      <SelectItem value={EMPLOYEE_INDEMNIFIED_NOTICE}>
+                        Indenizado pelo empregado (desconto na rescisão)
+                      </SelectItem>
+                    )}
                   </SelectContent>
                 </Select>
               </div>
+              {form.notice_type === EMPLOYEE_INDEMNIFIED_NOTICE && form.reason_code === "pedido_colaborador" && (
+                <p className="text-sm text-muted-foreground">
+                  Será lançado como desconto na rescisão o valor equivalente a 30 dias de salário.
+                </p>
+              )}
               <div className="grid md:grid-cols-3 gap-4">
                 <div><Label>Início do aviso</Label><Input type="date" value={form.notice_start} onChange={e => setField("notice_start", e.target.value)} /></div>
                 <div><Label>Fim do aviso</Label><Input type="date" value={form.notice_end} onChange={e => setField("notice_end", e.target.value)} /></div>
@@ -222,7 +246,18 @@ export default function RHDemissao() {
           <h2 className="text-xl font-semibold">Rescisão calculada</h2>
           <div className="rounded-lg bg-muted/40 p-4 space-y-1 text-sm">
             <div className="flex justify-between"><span className="text-muted-foreground">Motivo</span><span className="font-medium">{REASONS.find(r => r.code === form.reason_code)?.label}</span></div>
-            <div className="flex justify-between"><span className="text-muted-foreground">Aviso prévio</span><span className="font-medium">{form.notice_type}</span></div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Aviso prévio</span>
+              <span className="font-medium">
+                {form.notice_type === EMPLOYEE_INDEMNIFIED_NOTICE
+                  ? "Indenizado pelo empregado"
+                  : form.notice_type === "indenizado"
+                    ? "Indenizado"
+                    : form.notice_type === "trabalhado"
+                      ? "Trabalhado"
+                      : "Dispensado"}
+              </span>
+            </div>
           </div>
           <div><Label>Saldo do FGTS (informado pela Caixa)</Label>
             <Input type="number" step="0.01" value={form.fgts_balance} onChange={e => setField("fgts_balance", e.target.value)} placeholder="0.00" className="max-w-xs" />
@@ -240,12 +275,18 @@ export default function RHDemissao() {
               ["fgts_fine", "Multa FGTS"],
               ["other_credits", "Outros créditos"],
               ["other_debits", "Descontos (débitos)"],
-            ].map(([k, label]) => (
+            ].filter(([k]) => form.notice_type !== EMPLOYEE_INDEMNIFIED_NOTICE || k !== "notice_indemnity").map(([k, label]) => (
               <div key={k}>
                 <Label>{label}</Label>
                 <Input type="number" step="0.01" value={form[k] ?? 0} onChange={e => setField(k, e.target.value)} />
               </div>
             ))}
+            {noticeDebit > 0 && (
+              <div className="flex justify-between text-destructive">
+                <span>Aviso prévio indenizado pelo empregado</span>
+                <span className="font-medium">- {fmt(noticeDebit)}</span>
+              </div>
+            )}
           </div>
           <div className="flex justify-between items-center pt-2 border-t">
             <span className="text-lg font-semibold">Total líquido</span>
