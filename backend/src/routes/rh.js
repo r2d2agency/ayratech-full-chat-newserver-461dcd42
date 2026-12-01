@@ -2026,6 +2026,124 @@ router.post('/ponto/cartao/period-close', async (req, res) => {
   }
 });
 
+// GET /ponto/cartao/period-close-active — active employee list with this
+// month's closure status.
+router.get('/ponto/cartao/period-close-active', async (req, res) => {
+  const { reference_month } = req.query;
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(reference_month || ''))) {
+    return res.status(400).json({ error: 'reference_month deve estar no formato YYYY-MM' });
+  }
+
+  try {
+    const orgId = await getUserOrgId(req.userId);
+    if (!orgId) return res.status(400).json({ error: 'Organização não encontrada' });
+    await ensureCartaoSchema();
+    const result = await query(
+      `SELECT e.id, e.full_name,
+              (COALESCE(pc.closed, false) AND pc.closed_through IS NULL) AS closed
+         FROM employees e
+         LEFT JOIN rh_period_closures pc
+           ON pc.employee_id = e.id
+          AND pc.organization_id = e.organization_id
+          AND pc.reference_month = $2
+        WHERE e.organization_id = $1
+          AND COALESCE(e.status::text, '') IN ('ativo', 'active')
+        ORDER BY e.full_name`,
+      [orgId, reference_month]
+    );
+    res.json(result.rows);
+  } catch (err) {
+    logError('rh.ponto.cartao.period_close_active.list', err);
+    res.status(500).json({ error: 'Erro ao carregar colaboradores ativos e status do período' });
+  }
+});
+
+// POST /ponto/cartao/period-close-active — close a full month for all active
+// employees or for a validated subset in the current organization.
+router.post('/ponto/cartao/period-close-active', async (req, res) => {
+  const { reference_month, employee_ids } = req.body || {};
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(reference_month || ''))) {
+    return res.status(400).json({ error: 'reference_month deve estar no formato YYYY-MM' });
+  }
+  if (employee_ids !== undefined && (
+    !Array.isArray(employee_ids)
+    || !employee_ids.length
+    || employee_ids.some((id) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(id)))
+  )) {
+    return res.status(400).json({ error: 'employee_ids deve ser uma lista não vazia de IDs válidos' });
+  }
+
+  try {
+    const orgId = await getUserOrgId(req.userId);
+    if (!orgId) return res.status(400).json({ error: 'Organização não encontrada' });
+    await ensureCartaoSchema();
+
+    const selectedIds = employee_ids === undefined ? null : [...new Set(employee_ids)];
+    if (selectedIds) {
+      const activeResult = await query(
+        `SELECT COUNT(DISTINCT e.id)::int AS count
+           FROM employees e
+           LEFT JOIN rh_period_closures pc
+             ON pc.employee_id = e.id
+            AND pc.organization_id = e.organization_id
+            AND pc.reference_month = $3
+          WHERE e.organization_id = $1
+            AND COALESCE(e.status::text, '') IN ('ativo', 'active')
+            AND (COALESCE(pc.closed, false) = false OR pc.closed_through IS NOT NULL)
+            AND e.id = ANY($2::uuid[])`,
+        [orgId, selectedIds, reference_month]
+      );
+      if (activeResult.rows[0]?.count !== selectedIds.length) {
+        return res.status(400).json({ error: 'A seleção contém colaboradores inativos ou fora da organização' });
+      }
+    }
+
+    const result = await query(
+      `WITH closed_employees AS (
+         INSERT INTO rh_period_closures
+           (organization_id, employee_id, reference_month, closed, closed_through, closed_by, closed_at, reopened_by, reopened_at)
+         SELECT $1, e.id, $2, true, NULL, $3, NOW(), NULL, NULL
+           FROM employees e
+          WHERE e.organization_id = $1
+            AND COALESCE(e.status::text, '') IN ('ativo', 'active')
+            AND ($5::uuid[] IS NULL OR e.id = ANY($5::uuid[]))
+            AND NOT EXISTS (
+              SELECT 1
+                FROM rh_period_closures existing
+               WHERE existing.organization_id = e.organization_id
+                 AND existing.employee_id = e.id
+                 AND existing.reference_month = $2
+                 AND existing.closed = true
+                 AND existing.closed_through IS NULL
+            )
+         ON CONFLICT (employee_id, reference_month) DO UPDATE
+           SET closed = true,
+               closed_through = NULL,
+               closed_by = EXCLUDED.closed_by,
+               closed_at = NOW(),
+               reopened_by = NULL,
+               reopened_at = NULL
+         RETURNING employee_id
+       )
+       INSERT INTO rh_audit_log
+         (organization_id, entity_type, entity_id, action, field_name, old_value, new_value, changed_by)
+       SELECT $1, 'time_period', employee_id, 'close', $4, 'aberto', 'fechado', $3
+         FROM closed_employees
+       RETURNING entity_id`,
+      [orgId, reference_month, req.userId, `period:${reference_month}`, selectedIds]
+    );
+
+    res.json({
+      ok: true,
+      reference_month,
+      closed_count: result.rowCount,
+    });
+  } catch (err) {
+    logError('rh.ponto.cartao.period_close_active', err);
+    res.status(500).json({ error: 'Erro ao fechar o período dos colaboradores ativos' });
+  }
+});
+
 // Divergence detection
 router.get('/punch-divergences', async (req, res) => {
   try {

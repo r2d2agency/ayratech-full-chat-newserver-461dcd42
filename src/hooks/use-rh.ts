@@ -481,7 +481,33 @@ export function usePeriodClose() {
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['rh-cartao-ponto'] });
+      qc.invalidateQueries({ queryKey: ['rh-cartao-ponto-active-closure'] });
     },
+  });
+}
+
+export function usePeriodCloseActive() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { reference_month: string; employee_ids?: string[] }) =>
+      api<{ ok: boolean; reference_month: string; closed_count: number }>('/api/rh/ponto/cartao/period-close-active', {
+        method: 'POST',
+        body: payload,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['rh-cartao-ponto'] });
+      qc.invalidateQueries({ queryKey: ['rh-cartao-ponto-active-closure'] });
+    },
+  });
+}
+
+export function usePeriodCloseActiveStatus(referenceMonth: string, enabled = true) {
+  return useQuery({
+    queryKey: ['rh-cartao-ponto-active-closure', referenceMonth],
+    queryFn: () => api<Array<{ id: string; full_name: string; closed: boolean }>>(
+      `/api/rh/ponto/cartao/period-close-active?reference_month=${encodeURIComponent(referenceMonth)}`
+    ),
+    enabled: enabled && /^\d{4}-(0[1-9]|1[0-2])$/.test(referenceMonth),
   });
 }
 

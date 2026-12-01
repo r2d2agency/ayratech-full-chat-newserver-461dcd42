@@ -1,6 +1,6 @@
 import { useState, useMemo, useCallback } from "react";
 import { MainLayout } from "@/components/layout/MainLayout";
-import { useTimeRecords, useSaveTimeRecord, useEmployees, useAppPunches, useConsolidatedTimesheet, usePunchDivergences, useCreatePunch, useUpdatePunch, useDeletePunch, useCartaoPonto, useCartaoPontoUpdate, useCartaoPontoAudit, usePeriodClose } from "@/hooks/use-rh";
+import { useTimeRecords, useSaveTimeRecord, useEmployees, useAppPunches, useConsolidatedTimesheet, usePunchDivergences, useCreatePunch, useUpdatePunch, useDeletePunch, useCartaoPonto, useCartaoPontoUpdate, useCartaoPontoAudit, usePeriodClose, usePeriodCloseActive, usePeriodCloseActiveStatus } from "@/hooks/use-rh";
 import type { CartaoDay } from "@/hooks/use-rh";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,6 +8,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/checkbox";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
@@ -17,7 +20,7 @@ import { useToast } from "@/hooks/use-toast";
 import {
   Plus, Clock, Smartphone, MapPin, CheckCircle2, AlertTriangle, Wifi, WifiOff,
   Download, FileSpreadsheet, CalendarDays, CalendarRange, Calendar, Filter,
-  TrendingUp, UserX, ShieldAlert, Pencil, Trash2, Wrench
+  TrendingUp, UserX, ShieldAlert, Pencil, Trash2, Wrench, Search
 } from "lucide-react";
 import { OvertimeRequestsPanel, useOvertimePendingCount } from "@/components/rh/OvertimeRequestsPanel";
 import { format, startOfWeek, endOfWeek, startOfMonth, endOfMonth, subDays, subMonths } from "date-fns";
@@ -199,6 +202,10 @@ export default function RHPonto() {
   const [cartaoPreset, setCartaoPreset] = useState<PeriodPreset>('mes');
   const [cartaoStart, setCartaoStart] = useState(format(startOfMonth(nowSaoPaulo()), "yyyy-MM-dd"));
   const [cartaoEnd, setCartaoEnd] = useState(format(nowSaoPaulo(), "yyyy-MM-dd"));
+  const [closeActiveDialogOpen, setCloseActiveDialogOpen] = useState(false);
+  const [closeActiveMode, setCloseActiveMode] = useState<'all' | 'selected'>('all');
+  const [closeActiveSearch, setCloseActiveSearch] = useState('');
+  const [selectedCloseEmployeeIds, setSelectedCloseEmployeeIds] = useState<string[]>([]);
   const [cartaoDialogOpen, setCartaoDialogOpen] = useState(false);
   const [cartaoAuditDate, setCartaoAuditDate] = useState<string | null>(null);
   const [cartaoForm, setCartaoForm] = useState<{ date: string; times: string[]; reason: string; locked: boolean }>(
@@ -224,6 +231,16 @@ export default function RHPonto() {
   });
   const cartaoUpdateMut = useCartaoPontoUpdate();
   const periodCloseMut = usePeriodClose();
+  const periodCloseActiveMut = usePeriodCloseActive();
+  const closeActiveMonth = cartaoEndDate.slice(0, 7);
+  const { data: activeClosureStatuses = [], isLoading: loadingActiveClosureStatuses } =
+    usePeriodCloseActiveStatus(closeActiveMonth, closeActiveDialogOpen);
+  const filteredActiveClosureStatuses = useMemo(() => {
+    const search = closeActiveSearch.trim().toLocaleLowerCase();
+    return activeClosureStatuses.filter((employee) =>
+      employee.full_name.toLocaleLowerCase().includes(search)
+    );
+  }, [activeClosureStatuses, closeActiveSearch]);
 
   const openCartaoDay = (day: CartaoDay) => {
     setCartaoForm({
@@ -285,6 +302,42 @@ export default function RHPonto() {
         onError: (e: any) => toast({ title: "Erro", description: e?.message, variant: "destructive" }),
       },
     );
+  };
+
+  const closeActiveEmployeesPeriod = () => {
+    const reference_month = closeActiveMonth;
+    const monthLabel = reference_month.split('-').reverse().join('/');
+    const employeeIds = closeActiveMode === 'selected' ? selectedCloseEmployeeIds : undefined;
+    const targetCount = closeActiveMode === 'selected'
+      ? employeeIds?.length || 0
+      : activeClosureStatuses.filter((employee) => !employee.closed).length;
+    if (!targetCount) {
+      toast({ title: "Selecione ao menos um colaborador ainda não fechado", variant: "destructive" });
+      return;
+    }
+    const targetDescription = closeActiveMode === 'all' ? 'todos os colaboradores ativos ainda abertos' : `${targetCount} colaborador(es) selecionado(s)`;
+    if (!window.confirm(`Fechar o mês ${monthLabel} para ${targetDescription}? Esta ação bloqueia ajustes de ponto até reabrir o período.`)) return;
+    periodCloseActiveMut.mutate(
+      { reference_month, employee_ids: employeeIds },
+      {
+        onSuccess: (result) => {
+          setCloseActiveDialogOpen(false);
+          setSelectedCloseEmployeeIds([]);
+          toast({
+            title: `Ponto de ${result.closed_count} colaboradores fechado`,
+            description: `Mês ${monthLabel}`,
+          });
+        },
+        onError: (e: any) => toast({ title: "Erro ao fechar o período", description: e?.message, variant: "destructive" }),
+      },
+    );
+  };
+
+  const openCloseActiveDialog = () => {
+    setCloseActiveMode('all');
+    setCloseActiveSearch('');
+    setSelectedCloseEmployeeIds([]);
+    setCloseActiveDialogOpen(true);
   };
 
   const exportCartaoPdf = async () => {
@@ -717,7 +770,7 @@ export default function RHPonto() {
                       <div><Label className="text-xs">Fim</Label><Input type="date" value={cartaoEnd} onChange={e => setCartaoEnd(e.target.value)} /></div>
                     </>
                   )}
-                  <div className="flex gap-2">
+                  <div className="flex gap-2 flex-wrap">
                     <Button
                       variant="outline"
                       disabled={!cartao || loadingCartao || refreshingCartao}
@@ -729,6 +782,13 @@ export default function RHPonto() {
                       onClick={() => toggleCartaoPeriod(!cartao?.days.some((d: CartaoDay) => d.closed))}
                     >
                       {cartao?.days.some((d: CartaoDay) => d.closed) ? 'Reabrir mês' : 'Fechar mês'}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      disabled={periodCloseActiveMut.isPending}
+                      onClick={openCloseActiveDialog}
+                    >
+                      Fechar mês...
                     </Button>
                   </div>
                 </div>
@@ -1202,6 +1262,126 @@ export default function RHPonto() {
             <Button variant="outline" onClick={() => setCartaoDialogOpen(false)}>Fechar</Button>
             <Button onClick={saveCartaoDay} disabled={cartaoForm.locked || cartaoUpdateMut.isPending}>
               {cartaoUpdateMut.isPending ? 'Salvando...' : 'Salvar correção'}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={closeActiveDialogOpen}
+        onOpenChange={(open) => {
+          if (!periodCloseActiveMut.isPending) setCloseActiveDialogOpen(open);
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Fechar mês de colaboradores ativos</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            <p className="text-sm text-muted-foreground">
+              Período: <strong>{closeActiveMonth.split('-').reverse().join('/')}</strong>
+            </p>
+            <RadioGroup
+              value={closeActiveMode}
+              onValueChange={(value) => setCloseActiveMode(value as 'all' | 'selected')}
+              className="grid grid-cols-2 gap-3"
+            >
+              <Label
+                htmlFor="close-active-all"
+                className="flex items-start gap-2 rounded-md border p-3 cursor-pointer"
+              >
+                <RadioGroupItem id="close-active-all" value="all" className="mt-0.5" />
+                <span>
+                  <span className="block font-medium">Todos</span>
+                  <span className="text-xs text-muted-foreground">Todos os ativos ainda não fechados</span>
+                </span>
+              </Label>
+              <Label
+                htmlFor="close-active-selected"
+                className="flex items-start gap-2 rounded-md border p-3 cursor-pointer"
+              >
+                <RadioGroupItem id="close-active-selected" value="selected" className="mt-0.5" />
+                <span>
+                  <span className="block font-medium">Selecionar</span>
+                  <span className="text-xs text-muted-foreground">Escolher colaboradores</span>
+                </span>
+              </Label>
+            </RadioGroup>
+
+            {closeActiveMode === 'selected' && (
+              <div className="space-y-2">
+                <div className="relative">
+                  <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    value={closeActiveSearch}
+                    onChange={(event) => setCloseActiveSearch(event.target.value)}
+                    placeholder="Pesquisar colaborador..."
+                    className="pl-9"
+                  />
+                </div>
+                {loadingActiveClosureStatuses ? (
+                  <p className="py-8 text-center text-sm text-muted-foreground">Carregando colaboradores...</p>
+                ) : (
+                  <ScrollArea className="h-[300px] rounded-md border">
+                    <div className="p-2">
+                      {filteredActiveClosureStatuses.map((employee) => {
+                        const selected = selectedCloseEmployeeIds.includes(employee.id);
+                        return (
+                          <label
+                            key={employee.id}
+                            className={`flex items-center gap-3 rounded px-2 py-2 ${employee.closed ? 'opacity-50' : 'cursor-pointer hover:bg-muted'}`}
+                          >
+                            <Checkbox
+                              checked={selected}
+                              disabled={employee.closed || periodCloseActiveMut.isPending}
+                              onCheckedChange={(checked) => {
+                                setSelectedCloseEmployeeIds((current) => checked === true
+                                  ? [...new Set([...current, employee.id])]
+                                  : current.filter((id) => id !== employee.id));
+                              }}
+                            />
+                            <span className="min-w-0 flex-1 truncate text-sm">{employee.full_name}</span>
+                            {employee.closed && <Badge variant="secondary">Fechado</Badge>}
+                          </label>
+                        );
+                      })}
+                      {!filteredActiveClosureStatuses.length && (
+                        <p className="py-8 text-center text-sm text-muted-foreground">
+                          {activeClosureStatuses.length ? 'Nenhum colaborador encontrado.' : 'Nenhum colaborador ativo.'}
+                        </p>
+                      )}
+                    </div>
+                  </ScrollArea>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  {selectedCloseEmployeeIds.length} selecionado(s); colaboradores com o mês fechado não podem ser selecionados.
+                </p>
+              </div>
+            )}
+
+            {closeActiveMode === 'all' && !loadingActiveClosureStatuses && (
+              <p className="text-sm text-muted-foreground">
+                {activeClosureStatuses.filter((employee) => !employee.closed).length} colaborador(es) ainda não fechado(s).
+              </p>
+            )}
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              onClick={() => setCloseActiveDialogOpen(false)}
+              disabled={periodCloseActiveMut.isPending}
+            >
+              Cancelar
+            </Button>
+            <Button
+              onClick={closeActiveEmployeesPeriod}
+              disabled={
+                loadingActiveClosureStatuses
+                || periodCloseActiveMut.isPending
+                || (closeActiveMode === 'selected' && selectedCloseEmployeeIds.length === 0)
+              }
+            >
+              {periodCloseActiveMut.isPending ? 'Fechando...' : 'Fechar mês'}
             </Button>
           </div>
         </DialogContent>
