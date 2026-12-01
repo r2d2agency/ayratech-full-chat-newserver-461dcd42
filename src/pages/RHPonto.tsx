@@ -1,7 +1,7 @@
 import { useState, useMemo, useCallback } from "react";
 import { MainLayout } from "@/components/layout/MainLayout";
 import { useTimeRecords, useSaveTimeRecord, useEmployees, useAppPunches, useConsolidatedTimesheet, usePunchDivergences, useCreatePunch, useUpdatePunch, useDeletePunch, useCartaoPonto, useCartaoPontoUpdate, useCartaoPontoAudit, usePeriodClose, usePeriodCloseActive, usePeriodCloseActiveStatus } from "@/hooks/use-rh";
-import type { CartaoDay } from "@/hooks/use-rh";
+import type { CartaoDay, CartaoPonto } from "@/hooks/use-rh";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -20,11 +20,12 @@ import { useToast } from "@/hooks/use-toast";
 import {
   Plus, Clock, Smartphone, MapPin, CheckCircle2, AlertTriangle, Wifi, WifiOff,
   Download, FileSpreadsheet, CalendarDays, CalendarRange, Calendar, Filter,
-  TrendingUp, UserX, ShieldAlert, Pencil, Trash2, Wrench, Search
+  TrendingUp, UserX, ShieldAlert, Pencil, Trash2, Wrench, Search, RotateCcw
 } from "lucide-react";
 import { OvertimeRequestsPanel, useOvertimePendingCount } from "@/components/rh/OvertimeRequestsPanel";
 import { format, startOfWeek, endOfWeek, startOfMonth, endOfMonth, subDays, subMonths } from "date-fns";
 import { exportCartaoPontoPdf } from "@/lib/cartao-ponto-pdf";
+import { api } from "@/lib/api";
 import * as XLSX from "xlsx";
 
 const STATUS_LABELS: Record<string, string> = {
@@ -59,6 +60,15 @@ function dayLabel(day: CartaoDay): string {
   const [, m, d] = day.date.split('-');
   const dow = day.isoDow ? CARTAO_DOW[day.isoDow % 7] : '';
   return `${dow} ${d}/${m}`;
+}
+
+function monthDateRange(referenceMonth: string) {
+  const [year, month] = referenceMonth.split('-').map(Number);
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return {
+    start: `${referenceMonth}-01`,
+    end: `${referenceMonth}-${String(lastDay).padStart(2, '0')}`,
+  };
 }
 
 function statusLabel(day: CartaoDay): string {
@@ -202,6 +212,8 @@ export default function RHPonto() {
   const [cartaoPreset, setCartaoPreset] = useState<PeriodPreset>('mes');
   const [cartaoStart, setCartaoStart] = useState(format(startOfMonth(nowSaoPaulo()), "yyyy-MM-dd"));
   const [cartaoEnd, setCartaoEnd] = useState(format(nowSaoPaulo(), "yyyy-MM-dd"));
+  const [closedTabMonth, setClosedTabMonth] = useState(format(nowSaoPaulo(), "yyyy-MM"));
+  const [closedEmployeeActionId, setClosedEmployeeActionId] = useState<string | null>(null);
   const [closeActiveDialogOpen, setCloseActiveDialogOpen] = useState(false);
   const [closeActiveReferenceMonth, setCloseActiveReferenceMonth] = useState(format(nowSaoPaulo(), "yyyy-MM"));
   const [closeActiveMode, setCloseActiveMode] = useState<'all' | 'selected'>('all');
@@ -235,6 +247,12 @@ export default function RHPonto() {
   const periodCloseActiveMut = usePeriodCloseActive();
   const { data: activeClosureStatuses = [], isLoading: loadingActiveClosureStatuses } =
     usePeriodCloseActiveStatus(closeActiveReferenceMonth, closeActiveDialogOpen);
+  const { data: closedTabStatuses = [], isLoading: loadingClosedTabStatuses, error: closedTabError } =
+    usePeriodCloseActiveStatus(closedTabMonth, activeTab === 'closed');
+  const closedEmployees = useMemo(
+    () => closedTabStatuses.filter((employee) => employee.closed),
+    [closedTabStatuses],
+  );
   const filteredActiveClosureStatuses = useMemo(() => {
     const search = closeActiveSearch.trim().toLocaleLowerCase();
     return activeClosureStatuses.filter((employee) =>
@@ -343,6 +361,42 @@ export default function RHPonto() {
     setSelectedCloseEmployeeIds([]);
     setCloseActiveReferenceMonth(cartaoEndDate.slice(0, 7));
     setCloseActiveDialogOpen(true);
+  };
+
+  const reopenClosedEmployeePeriod = (employeeId: string, employeeName: string) => {
+    const monthLabel = closedTabMonth.split('-').reverse().join('/');
+    if (!window.confirm(`Reabrir o ponto de ${employeeName} referente a ${monthLabel}?`)) return;
+    setClosedEmployeeActionId(employeeId);
+    periodCloseMut.mutate(
+      { employee_id: employeeId, reference_month: closedTabMonth, closed: false },
+      {
+        onSuccess: () => toast({ title: `Ponto de ${employeeName} reaberto`, description: `Mês ${monthLabel}` }),
+        onError: (error: any) => toast({
+          title: `Não foi possível reabrir o ponto de ${employeeName}`,
+          description: error?.message,
+          variant: "destructive",
+        }),
+        onSettled: () => setClosedEmployeeActionId(null),
+      },
+    );
+  };
+
+  const downloadClosedEmployeePdf = async (employeeId: string, employeeName: string) => {
+    setClosedEmployeeActionId(employeeId);
+    try {
+      const { start, end } = monthDateRange(closedTabMonth);
+      const params = new URLSearchParams({ employee_id: employeeId, start, end });
+      const data = await api<CartaoPonto>(`/api/rh/ponto/cartao?${params.toString()}`);
+      exportCartaoPontoPdf(data);
+    } catch (error) {
+      toast({
+        title: `Não foi possível baixar o PDF de ${employeeName}`,
+        description: error instanceof Error ? error.message : undefined,
+        variant: "destructive",
+      });
+    } finally {
+      setClosedEmployeeActionId(null);
+    }
   };
 
   const exportCartaoPdf = async () => {
@@ -740,7 +794,85 @@ export default function RHPonto() {
               {overtimePendingCount > 0 && <Badge variant="destructive" className="text-[10px] px-1.5 py-0 h-4 min-w-4">{overtimePendingCount}</Badge>}
             </TabsTrigger>
             <TabsTrigger value="cartao" className="gap-2"><CalendarRange className="h-4 w-4" /> Cartão de Ponto</TabsTrigger>
+            <TabsTrigger value="closed" className="gap-2">
+              <Calendar className="h-4 w-4" /> Pontos fechados ({closedEmployees.length})
+            </TabsTrigger>
           </TabsList>
+
+          <TabsContent value="closed">
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-sm flex items-center gap-2">
+                  <Calendar className="h-4 w-4 text-primary" /> Pontos fechados do mês
+                </CardTitle>
+                <div className="max-w-xs space-y-1">
+                  <Label htmlFor="closed-tab-month">Mês de referência</Label>
+                  <Input
+                    id="closed-tab-month"
+                    type="month"
+                    value={closedTabMonth}
+                    onChange={(event) => setClosedTabMonth(event.target.value)}
+                  />
+                </div>
+              </CardHeader>
+              <CardContent>
+                {loadingClosedTabStatuses ? (
+                  <p className="py-8 text-center text-sm text-muted-foreground">Carregando pontos fechados...</p>
+                ) : closedTabError ? (
+                  <p className="py-8 text-center text-sm text-destructive">
+                    Não foi possível carregar os pontos fechados: {closedTabError instanceof Error ? closedTabError.message : 'erro desconhecido'}
+                  </p>
+                ) : closedEmployees.length ? (
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Colaborador</TableHead>
+                        <TableHead>Status</TableHead>
+                        <TableHead className="text-right">Ações</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {closedEmployees.map((employee) => {
+                        const busy = closedEmployeeActionId === employee.id;
+                        return (
+                          <TableRow key={employee.id}>
+                            <TableCell className="font-medium">{employee.full_name}</TableCell>
+                            <TableCell><Badge variant="secondary">Fechado</Badge></TableCell>
+                            <TableCell>
+                              <div className="flex justify-end gap-2">
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={busy || periodCloseMut.isPending}
+                                  onClick={() => void downloadClosedEmployeePdf(employee.id, employee.full_name)}
+                                >
+                                  <Download className="mr-1 h-4 w-4" />
+                                  {busy && closedEmployeeActionId === employee.id && !periodCloseMut.isPending ? 'Gerando...' : 'Baixar PDF'}
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={busy || periodCloseMut.isPending}
+                                  onClick={() => reopenClosedEmployeePeriod(employee.id, employee.full_name)}
+                                >
+                                  <RotateCcw className="mr-1 h-4 w-4" />
+                                  Reabrir ponto
+                                </Button>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                ) : (
+                  <p className="py-8 text-center text-sm text-muted-foreground">
+                    Nenhum ponto fechado para {closedTabMonth.split('-').reverse().join('/')} .
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
 
           <TabsContent value="cartao">
             <Card>
