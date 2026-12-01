@@ -206,7 +206,11 @@ export function dayBalance({ punches, schedule = {}, dayType = 'util', tolerance
 
   const lateTol = tolerance.late ?? DEFAULT_LATE_TOLERANCE;
   const earlyTol = tolerance.early ?? DEFAULT_EARLY_TOLERANCE;
-  const allowance = Math.max(0, lateTol) + Math.max(0, earlyTol);
+  // Tolerance covers a recorded late arrival or early departure, not a full
+  // absence. With no punches, the entire expected workday is debited.
+  const allowance = punches?.length
+    ? Math.max(0, lateTol) + Math.max(0, earlyTol)
+    : 0;
 
   const delta = worked - expected;
   if (delta > 0) {
