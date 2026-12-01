@@ -2094,7 +2094,7 @@ router.post('/ponto/cartao/period-close-active', async (req, res) => {
         [orgId, selectedIds, reference_month]
       );
       if (activeResult.rows[0]?.count !== selectedIds.length) {
-        return res.status(400).json({ error: 'A seleção contém colaboradores inativos ou fora da organização' });
+        return res.status(400).json({ error: 'A seleção contém colaboradores inativos, já fechados ou fora da organização' });
       }
     }
 
@@ -2140,7 +2140,11 @@ router.post('/ponto/cartao/period-close-active', async (req, res) => {
     });
   } catch (err) {
     logError('rh.ponto.cartao.period_close_active', err);
-    res.status(500).json({ error: 'Erro ao fechar o período dos colaboradores ativos' });
+    res.status(500).json({
+      error: 'Erro ao fechar o período dos colaboradores ativos',
+      detail: err?.message || String(err),
+      code: err?.code || null,
+    });
   }
 });
 

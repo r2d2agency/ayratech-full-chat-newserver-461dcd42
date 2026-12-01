@@ -203,6 +203,7 @@ export default function RHPonto() {
   const [cartaoStart, setCartaoStart] = useState(format(startOfMonth(nowSaoPaulo()), "yyyy-MM-dd"));
   const [cartaoEnd, setCartaoEnd] = useState(format(nowSaoPaulo(), "yyyy-MM-dd"));
   const [closeActiveDialogOpen, setCloseActiveDialogOpen] = useState(false);
+  const [closeActiveReferenceMonth, setCloseActiveReferenceMonth] = useState(format(nowSaoPaulo(), "yyyy-MM"));
   const [closeActiveMode, setCloseActiveMode] = useState<'all' | 'selected'>('all');
   const [closeActiveSearch, setCloseActiveSearch] = useState('');
   const [selectedCloseEmployeeIds, setSelectedCloseEmployeeIds] = useState<string[]>([]);
@@ -232,9 +233,8 @@ export default function RHPonto() {
   const cartaoUpdateMut = useCartaoPontoUpdate();
   const periodCloseMut = usePeriodClose();
   const periodCloseActiveMut = usePeriodCloseActive();
-  const closeActiveMonth = cartaoEndDate.slice(0, 7);
   const { data: activeClosureStatuses = [], isLoading: loadingActiveClosureStatuses } =
-    usePeriodCloseActiveStatus(closeActiveMonth, closeActiveDialogOpen);
+    usePeriodCloseActiveStatus(closeActiveReferenceMonth, closeActiveDialogOpen);
   const filteredActiveClosureStatuses = useMemo(() => {
     const search = closeActiveSearch.trim().toLocaleLowerCase();
     return activeClosureStatuses.filter((employee) =>
@@ -305,7 +305,11 @@ export default function RHPonto() {
   };
 
   const closeActiveEmployeesPeriod = () => {
-    const reference_month = closeActiveMonth;
+    const reference_month = closeActiveReferenceMonth;
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(reference_month)) {
+      toast({ title: "Selecione um mês válido", variant: "destructive" });
+      return;
+    }
     const monthLabel = reference_month.split('-').reverse().join('/');
     const employeeIds = closeActiveMode === 'selected' ? selectedCloseEmployeeIds : undefined;
     const targetCount = closeActiveMode === 'selected'
@@ -328,7 +332,7 @@ export default function RHPonto() {
             description: `Mês ${monthLabel}`,
           });
         },
-        onError: (e: any) => toast({ title: "Erro ao fechar o período", description: e?.message, variant: "destructive" }),
+        onError: (e: any) => toast({ title: "Erro ao fechar o período", description: e?.message || "Verifique a seleção e tente novamente.", variant: "destructive" }),
       },
     );
   };
@@ -337,6 +341,7 @@ export default function RHPonto() {
     setCloseActiveMode('all');
     setCloseActiveSearch('');
     setSelectedCloseEmployeeIds([]);
+    setCloseActiveReferenceMonth(cartaoEndDate.slice(0, 7));
     setCloseActiveDialogOpen(true);
   };
 
@@ -788,7 +793,7 @@ export default function RHPonto() {
                       disabled={periodCloseActiveMut.isPending}
                       onClick={openCloseActiveDialog}
                     >
-                      Fechar mês...
+                      Fechamento em lote
                     </Button>
                   </div>
                 </div>
@@ -1275,12 +1280,21 @@ export default function RHPonto() {
       >
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>Fechar mês de colaboradores ativos</DialogTitle>
+            <DialogTitle>Fechamento mensal de colaboradores</DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
-            <p className="text-sm text-muted-foreground">
-              Período: <strong>{closeActiveMonth.split('-').reverse().join('/')}</strong>
-            </p>
+            <div className="space-y-1">
+              <Label htmlFor="close-active-month">Mês que deseja fechar</Label>
+              <Input
+                id="close-active-month"
+                type="month"
+                value={closeActiveReferenceMonth}
+                onChange={(event) => {
+                  setCloseActiveReferenceMonth(event.target.value);
+                  setSelectedCloseEmployeeIds([]);
+                }}
+              />
+            </div>
             <RadioGroup
               value={closeActiveMode}
               onValueChange={(value) => setCloseActiveMode(value as 'all' | 'selected')}
@@ -1378,6 +1392,8 @@ export default function RHPonto() {
               disabled={
                 loadingActiveClosureStatuses
                 || periodCloseActiveMut.isPending
+                || !/^\d{4}-(0[1-9]|1[0-2])$/.test(closeActiveReferenceMonth)
+                || (closeActiveMode === 'all' && activeClosureStatuses.every((employee) => employee.closed))
                 || (closeActiveMode === 'selected' && selectedCloseEmployeeIds.length === 0)
               }
             >
