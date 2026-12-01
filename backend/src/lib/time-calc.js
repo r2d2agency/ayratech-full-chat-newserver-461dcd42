@@ -13,8 +13,7 @@ export const TZ = 'America/Sao_Paulo';
 
 export const DEFAULT_ENTRY = '08:00';
 export const DEFAULT_EXIT = '17:00';
-export const DEFAULT_LATE_TOLERANCE = 10;
-export const DEFAULT_EARLY_TOLERANCE = 10;
+export const DEFAULT_PUNCH_TOLERANCE = 15;
 
 export function formatHHMM(minutes) {
   const m = Math.max(0, Math.round(minutes || 0));
@@ -174,8 +173,8 @@ export function workedMinutes(punches, { tolerance = 0, expectedEntry = null, ex
  * Credit / debit for a day, in minutes.
  *
  * Credit is worked time beyond the expected workday. Debit is time short of it,
- * but only after the late/early-leave tolerance is consumed — arriving two
- * minutes late is not a two-minute debit.
+ * A daily tolerance is a grace threshold: a deficit within it is ignored,
+ * while a deficit beyond it is recorded in full.
  */
 export function dayBalance({ punches, schedule = {}, dayType = 'util', tolerance = {} }) {
   const worked = workedMinutes(punches, schedule);
@@ -204,20 +203,25 @@ export function dayBalance({ punches, schedule = {}, dayType = 'util', tolerance
       })();
   if (!expected) return result;
 
-  const lateTol = tolerance.late ?? DEFAULT_LATE_TOLERANCE;
-  const earlyTol = tolerance.early ?? DEFAULT_EARLY_TOLERANCE;
-  // Tolerance covers a recorded late arrival or early departure, not a full
-  // absence. With no punches, the entire expected workday is debited.
+  const legacyDailyTolerance = Math.max(
+    0,
+    Number(tolerance.late ?? 0),
+    Number(tolerance.early ?? 0),
+  );
+  const legacyToleranceConfigured = tolerance.late != null || tolerance.early != null;
+  const configuredTolerance = Number(
+    tolerance.minutes
+      ?? (legacyToleranceConfigured ? legacyDailyTolerance : DEFAULT_PUNCH_TOLERANCE)
+  );
   const allowance = punches?.length
-    ? Math.max(0, lateTol) + Math.max(0, earlyTol)
+    ? Number.isFinite(configuredTolerance) ? Math.max(0, configuredTolerance) : DEFAULT_PUNCH_TOLERANCE
     : 0;
 
   const delta = worked - expected;
   if (delta > 0) {
     result.creditMinutes = delta;
-  } else {
-    const short = Math.abs(delta) - allowance;
-    if (short > 0) result.debitMinutes = short;
+  } else if (Math.abs(delta) > allowance) {
+    result.debitMinutes = Math.abs(delta);
   }
   return result;
 }

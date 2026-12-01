@@ -7,6 +7,7 @@ import {
   TZ,
   DEFAULT_ENTRY,
   DEFAULT_EXIT,
+  DEFAULT_PUNCH_TOLERANCE,
   formatHHMM,
   parseHHMMToMinutes,
   timeColumnToMinutes,
@@ -1542,29 +1543,30 @@ function instantToSaoPauloClock(value) {
   }).format(d);
 }
 
-// Tolerances come from time_rules when the org configured them: the employee
-// rule wins over the org-wide one, and an absent row falls back to the module
-// default rather than zero.
+// The RH settings panel stores the daily punch tolerance in the organization
+// work_schedule. An employee-specific value overrides it when configured.
 async function getCartaoTolerance(orgId, employeeId) {
-  try {
-    const r = await query(
-      `SELECT late_tolerance_minutes, early_leave_tolerance
-         FROM time_rules
-        WHERE organization_id = $1 AND (employee_id = $2 OR employee_id IS NULL)
-        ORDER BY employee_id NULLS LAST
-        LIMIT 1`,
-      [orgId, employeeId]
-    );
-    const row = r.rows[0];
-    if (!row) return {};
-    return {
-      late: row.late_tolerance_minutes ?? undefined,
-      early: row.early_leave_tolerance ?? undefined,
-    };
-  } catch (err) {
-    if (isMissingRelation(err)) return {};
-    throw err;
+  const r = await query(
+    `SELECT e.punch_tolerance_minutes, o.work_schedule AS organization_work_schedule
+       FROM employees e
+       JOIN organizations o ON o.id = e.organization_id
+      WHERE e.id = $1 AND o.id = $2`,
+    [employeeId, orgId]
+  );
+  const row = r.rows[0];
+  if (!row) throw new Error('Colaborador não encontrado ao carregar tolerância de ponto');
+
+  const organizationSchedule = typeof row.organization_work_schedule === 'string'
+    ? JSON.parse(row.organization_work_schedule)
+    : row.organization_work_schedule;
+  const configured = row.punch_tolerance_minutes
+    ?? organizationSchedule?.punch_tolerance_minutes
+    ?? DEFAULT_PUNCH_TOLERANCE;
+  const minutes = Number(configured);
+  if (!Number.isFinite(minutes) || minutes < 0) {
+    throw new Error('Tolerância de ponto inválida');
   }
+  return { minutes };
 }
 
 // work_schedules/employee_schedules are created at runtime by the schedule
