@@ -1680,6 +1680,7 @@ async function queryCartaoDays({ employeeId, orgId, start, end, capabilities }) 
        sched.entry_time,
        sched.exit_time,
        sched.break_minutes,
+       sched.workdays,
        sched.schedule_name,
        h.name AS holiday_name,
        a.absence_type,
