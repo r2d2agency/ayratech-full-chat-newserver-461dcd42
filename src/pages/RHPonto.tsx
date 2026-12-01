@@ -746,6 +746,15 @@ export default function RHPonto() {
             <Card>
               <CardHeader className="pb-3">
                 <CardTitle className="text-sm flex items-center gap-2"><CalendarRange className="h-4 w-4 text-primary" /> Ficha individual de ponto</CardTitle>
+                <div className="flex justify-end">
+                  <Button
+                    variant="outline"
+                    disabled={periodCloseActiveMut.isPending}
+                    onClick={openCloseActiveDialog}
+                  >
+                    Fechamento em lote
+                  </Button>
+                </div>
                 <div className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
                   <div>
                     <Label className="text-xs">Colaborador *</Label>
@@ -787,13 +796,6 @@ export default function RHPonto() {
                       onClick={() => toggleCartaoPeriod(!cartao?.days.some((d: CartaoDay) => d.closed))}
                     >
                       {cartao?.days.some((d: CartaoDay) => d.closed) ? 'Reabrir mês' : 'Fechar mês'}
-                    </Button>
-                    <Button
-                      variant="outline"
-                      disabled={periodCloseActiveMut.isPending}
-                      onClick={openCloseActiveDialog}
-                    >
-                      Fechamento em lote
                     </Button>
                   </div>
                 </div>

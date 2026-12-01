@@ -2086,7 +2086,7 @@ router.post('/ponto/cartao/period-close-active', async (req, res) => {
            LEFT JOIN rh_period_closures pc
              ON pc.employee_id = e.id
             AND pc.organization_id = e.organization_id
-            AND pc.reference_month = $3
+            AND pc.reference_month = $3::varchar(7)
           WHERE e.organization_id = $1
             AND COALESCE(e.status::text, '') IN ('ativo', 'active')
             AND (COALESCE(pc.closed, false) = false OR pc.closed_through IS NOT NULL)
@@ -2102,7 +2102,7 @@ router.post('/ponto/cartao/period-close-active', async (req, res) => {
       `WITH closed_employees AS (
          INSERT INTO rh_period_closures
            (organization_id, employee_id, reference_month, closed, closed_through, closed_by, closed_at, reopened_by, reopened_at)
-         SELECT $1, e.id, $2, true, NULL, $3, NOW(), NULL, NULL
+         SELECT $1, e.id, $2::varchar(7), true, NULL, $3, NOW(), NULL, NULL
            FROM employees e
           WHERE e.organization_id = $1
             AND COALESCE(e.status::text, '') IN ('ativo', 'active')
@@ -2112,7 +2112,7 @@ router.post('/ponto/cartao/period-close-active', async (req, res) => {
                 FROM rh_period_closures existing
                WHERE existing.organization_id = e.organization_id
                  AND existing.employee_id = e.id
-                 AND existing.reference_month = $2
+                 AND existing.reference_month = $2::varchar(7)
                  AND existing.closed = true
                  AND existing.closed_through IS NULL
             )
