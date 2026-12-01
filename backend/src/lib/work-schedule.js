@@ -78,6 +78,24 @@ function readWindow(cfg) {
   };
 }
 
+function breakMinutesWithinWindow(entry, exit, cfg) {
+  const breakStart = parseHHMMToMinutes(cfg.break_start ?? cfg.lunch_start);
+  const breakEnd = parseHHMMToMinutes(cfg.break_end ?? cfg.lunch_end);
+  if (breakStart == null || breakEnd == null) return null;
+  if (breakStart === breakEnd) return 0;
+
+  const shiftEnd = exit > entry ? exit : exit + 1440;
+  const normalizedBreakEnd = breakEnd > breakStart ? breakEnd : breakEnd + 1440;
+  const breakDuration = normalizedBreakEnd - breakStart;
+  return Math.max(
+    0,
+    ...[-1440, 0, 1440].map((offset) =>
+      Math.max(0, Math.min(shiftEnd, breakStart + breakDuration + offset) -
+        Math.max(entry, breakStart + offset))
+    )
+  );
+}
+
 /**
  * Reads a work_schedule value for one weekday.
  *
@@ -172,7 +190,8 @@ export function parseWorkSchedule(value, isoDow = null) {
  *
  * Precedence matches the punch app: an explicit scale beats the employee's own
  * jornada, which beats the organization's global jornada, and only then the
- * built-in default. `scale` may be null when no escala row matched the date.
+ * built-in default. Per-day scale patterns override that scale's default
+ * hours. `scale` may be null when no escala row matched the date.
  *
  * `isWorkday` defaults to Monday-Friday, but a jornada that marks the day off
  * overrides that in either the individual or the global source -- an employee
@@ -197,12 +216,20 @@ export function resolveDaySchedule({
   const scaleEntry = scale ? parseHHMMToMinutes(String(scale.entry_time ?? '').slice(0, 5)) : null;
   const scaleExit = scale ? parseHHMMToMinutes(String(scale.exit_time ?? '').slice(0, 5)) : null;
   if (scaleEntry != null && scaleExit != null) {
-    out.entry = scaleEntry;
-    out.exit = scaleExit;
+    const dow = normalizeDow(isoDow);
+    const pgDow = dow === 7 ? 0 : dow;
+    // RHEscalas stores pattern.days using Postgres DOW keys (0=Sunday..6=Saturday).
+    const patternDay = scale.pattern?.per_day && scale.pattern?.days && dow != null
+      ? scale.pattern.days[String(pgDow)] ?? scale.pattern.days[String(dow)]
+      : null;
+    const dayWindow = patternDay ? readWindow(patternDay) : { entry: null, exit: null };
+    out.entry = dayWindow.entry ?? scaleEntry;
+    out.exit = dayWindow.exit ?? scaleExit;
     out.breakMinutes = scaleBreak;
+    if (patternDay && dayWindow.entry != null && dayWindow.exit != null) {
+      out.breakMinutes = breakMinutesWithinWindow(dayWindow.entry, dayWindow.exit, patternDay) ?? scaleBreak;
+    }
     if (Array.isArray(scale.workdays) && isoDow != null) {
-      const dow = normalizeDow(isoDow);
-      const pgDow = dow === 7 ? 0 : dow;
       out.isWorkday = scale.workdays.map(Number).includes(dow) || scale.workdays.map(Number).includes(pgDow);
     }
     out.source = 'ESCALA';

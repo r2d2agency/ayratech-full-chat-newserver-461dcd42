@@ -1061,7 +1061,7 @@ async function getScheduleColumns() {
       `SELECT column_name FROM information_schema.columns
         WHERE table_name = 'work_schedules'
           AND column_name = ANY($1::text[])`,
-      [['entry_time', 'exit_time', 'workdays', 'daily_hours', 'break_minutes']]
+      [['entry_time', 'exit_time', 'workdays', 'daily_hours', 'break_minutes', 'pattern']]
     );
     const present = new Set(r.rows.map((x) => x.column_name));
     scheduleColumnCache = {
@@ -1070,12 +1070,13 @@ async function getScheduleColumns() {
       workdays: present.has('workdays'),
       daily_hours: present.has('daily_hours'),
       break_minutes: present.has('break_minutes'),
+      pattern: present.has('pattern'),
     };
   } catch (err) {
     if (!isMissingRelation(err)) throw err;
     scheduleColumnCache = {
       entry_time: false, exit_time: false, workdays: false,
-      daily_hours: false, break_minutes: false,
+      daily_hours: false, break_minutes: false, pattern: false,
     };
   }
   return scheduleColumnCache;
@@ -1104,6 +1105,7 @@ router.get('/consolidated-timesheet', async (req, res) => {
         schedule.exit_time,
         schedule.workdays,
         schedule.break_minutes,
+        schedule.pattern,
         (tp.punched_at AT TIME ZONE 'America/Sao_Paulo')::date as record_date,
         json_agg(json_build_object(
           'id', tp.id, 'punch_type', tp.punch_type, 'punched_at', tp.punched_at,
@@ -1117,6 +1119,7 @@ router.get('/consolidated-timesheet', async (req, res) => {
       LEFT JOIN pdvs p ON p.id = tp.pdv_id
       LEFT JOIN LATERAL (
         SELECT ${col('daily_hours')}, ws.name AS schedule_name, ${col('workdays')},
+               ${col('pattern')},
                ${col('entry_time')}, ${col('exit_time')}, ${col('break_minutes')}
         FROM employee_schedules es
         JOIN work_schedules ws ON ws.id = es.schedule_id
@@ -1148,7 +1151,7 @@ router.get('/consolidated-timesheet', async (req, res) => {
                     (tp.punched_at AT TIME ZONE 'America/Sao_Paulo')::date,
                     schedule.daily_hours, schedule.schedule_name,
                     schedule.entry_time, schedule.exit_time, schedule.workdays,
-                    schedule.break_minutes
+                    schedule.break_minutes, schedule.pattern
              ORDER BY (tp.punched_at AT TIME ZONE 'America/Sao_Paulo')::date DESC, e.full_name`;
     const result = await query(sql, params);
     
@@ -1157,28 +1160,36 @@ router.get('/consolidated-timesheet', async (req, res) => {
     // the two screens can never disagree about a day's total.
     const rows = result.rows.map(row => {
       const punches = Array.isArray(row.punches) ? row.punches : [];
-
-      const entryMinutes = timeColumnToMinutes(row.entry_time);
-      const exitMinutes = timeColumnToMinutes(row.exit_time);
-      const schedule = {
-        entryMinutes: entryMinutes ?? parseHHMMToMinutes(DEFAULT_ENTRY),
-        exitMinutes: exitMinutes ?? parseHHMMToMinutes(DEFAULT_EXIT),
-        expectedMinutes: row.daily_hours != null ? Math.round(Number(row.daily_hours) * 60) : undefined,
-        breakMinutes: row.break_minutes != null ? Number(row.break_minutes) : null,
-      };
-
-      // A day is a workday when the employee is scheduled on it. With no scale
-      // on file we fall back to Mon-Fri, the assumption the rest of RH makes.
-      const workdays = Array.isArray(row.workdays) && row.workdays.length
-        ? row.workdays.map(Number)
-        : [1, 2, 3, 4, 5];
       // record_date is a DATE column: it arrives as a JS Date at UTC midnight,
       // so getUTCDay() is the civil weekday with no timezone shift involved.
       const civil = row.record_date instanceof Date
         ? row.record_date.toISOString().slice(0, 10)
         : String(row.record_date).slice(0, 10);
       const isoDow = new Date(`${civil}T12:00:00Z`).getUTCDay() || 7;
-      const dayType = classifyDay({ date: civil, isHoliday: false, isWorkday: workdays.includes(isoDow) });
+
+      const workSchedule = resolveDaySchedule({
+        scale: {
+          entry_time: row.entry_time,
+          exit_time: row.exit_time,
+          break_minutes: row.break_minutes,
+          workdays: row.workdays,
+          pattern: row.pattern,
+        },
+        employee: row.work_schedule,
+        isoDow,
+      });
+      const entryMinutes = workSchedule.entry ?? timeColumnToMinutes(row.entry_time);
+      const exitMinutes = workSchedule.exit ?? timeColumnToMinutes(row.exit_time);
+      const schedule = {
+        entryMinutes: entryMinutes ?? parseHHMMToMinutes(DEFAULT_ENTRY),
+        exitMinutes: exitMinutes ?? parseHHMMToMinutes(DEFAULT_EXIT),
+        expectedMinutes: row.pattern?.per_day && workSchedule.entry != null && workSchedule.exit != null
+          ? Math.max(0, workSchedule.exit - workSchedule.entry - (workSchedule.breakMinutes || 0))
+          : row.daily_hours != null ? Math.round(Number(row.daily_hours) * 60) : undefined,
+        breakMinutes: workSchedule.breakMinutes,
+      };
+
+      const dayType = classifyDay({ date: civil, isHoliday: false, isWorkday: workSchedule.isWorkday });
 
       const { workedMinutes: total_minutes } = dayBalance({ punches, schedule, dayType });
 
@@ -1311,7 +1322,13 @@ function buildCartaoDay(row, { employee, organizationSchedule, tolerance, closur
     (!closure?.closed_through || date <= String(closure.closed_through).slice(0, 10));
 
   const sched = resolveDaySchedule({
-    scale: { entry_time: row.entry_time, exit_time: row.exit_time, break_minutes: row.break_minutes, workdays: row.workdays },
+    scale: {
+      entry_time: row.entry_time,
+      exit_time: row.exit_time,
+      break_minutes: row.break_minutes,
+      workdays: row.workdays,
+      pattern: row.pattern,
+    },
     employee: employee?.work_schedule,
     organizationSchedule,
     isoDow,
@@ -1628,7 +1645,7 @@ async function queryCartaoDays({ employeeId, orgId, start, end, capabilities }) 
 
   const schedSql = capabilities.schedules ? `
        LEFT JOIN LATERAL (
-         SELECT ${sc('entry_time')}, ${sc('exit_time')}, ${sc('break_minutes')}, ${sc('workdays')}, ws.name AS schedule_name
+         SELECT ${sc('entry_time')}, ${sc('exit_time')}, ${sc('break_minutes')}, ${sc('workdays')}, ${sc('pattern')}, ws.name AS schedule_name
            FROM employee_schedules es
            JOIN work_schedules ws ON ws.id = es.schedule_id
           WHERE es.employee_id = $1
@@ -1681,6 +1698,7 @@ async function queryCartaoDays({ employeeId, orgId, start, end, capabilities }) 
        sched.exit_time,
        sched.break_minutes,
        sched.workdays,
+       sched.pattern,
        sched.schedule_name,
        h.name AS holiday_name,
        a.absence_type,
