@@ -198,6 +198,83 @@ router.get('/schedules/:id/assignments', authenticate, async (req, res) => {
   } catch (err) { logError('rh.schedules.assignments', err); res.status(500).json({ error: err.message }); }
 });
 
+router.get('/employee-schedules/november-2026-correction-preview', authenticate, async (req, res) => {
+  try {
+    await ensureTables();
+    const orgId = await getUserOrgId(req.userId);
+    if (!orgId) return res.status(400).json({ error: 'Organização não encontrada' });
+    const result = await query(
+      `SELECT es.id AS assignment_id, e.id AS employee_id, e.full_name,
+              ws.name AS schedule_name, es.start_date,
+              GREATEST(DATE '2026-11-01', e.admission_date) AS corrected_start_date
+         FROM employee_schedules es
+         JOIN employees e ON e.id = es.employee_id
+         JOIN work_schedules ws ON ws.id = es.schedule_id
+        WHERE es.organization_id = $1
+          AND e.organization_id = $1
+          AND COALESCE(e.status::text, '') IN ('ativo', 'active')
+          AND es.active = true
+          AND es.start_date BETWEEN DATE '2026-11-01' AND DATE '2026-11-30'
+          AND es.start_date > GREATEST(DATE '2026-11-01', e.admission_date)
+        ORDER BY e.full_name`,
+      [orgId]
+    );
+    res.json(result.rows);
+  } catch (err) {
+    logError('rh.employee_schedules.november_2026_correction.preview', err);
+    res.status(500).json({ error: 'Erro ao verificar jornadas que podem ser corrigidas' });
+  }
+});
+
+router.post('/employee-schedules/november-2026-correction', authenticate, async (req, res) => {
+  try {
+    await ensureTables();
+    const orgId = await getUserOrgId(req.userId);
+    if (!orgId) return res.status(400).json({ error: 'Organização não encontrada' });
+    const result = await query(
+      `WITH candidates AS (
+         SELECT es.id, es.employee_id, es.organization_id, es.start_date AS old_start_date,
+                GREATEST(DATE '2026-11-01', e.admission_date) AS new_start_date
+           FROM employee_schedules es
+           JOIN employees e ON e.id = es.employee_id
+          WHERE es.organization_id = $1
+            AND e.organization_id = $1
+            AND COALESCE(e.status::text, '') IN ('ativo', 'active')
+            AND es.active = true
+            AND es.start_date BETWEEN DATE '2026-11-01' AND DATE '2026-11-30'
+            AND es.start_date > GREATEST(DATE '2026-11-01', e.admission_date)
+       ),
+       changed AS (
+         UPDATE employee_schedules es
+            SET start_date = c.new_start_date
+           FROM candidates c
+          WHERE es.id = c.id
+            AND es.active = true
+            AND es.start_date = c.old_start_date
+         RETURNING es.id
+       ),
+       audited AS (
+         INSERT INTO rh_audit_log
+           (organization_id, entity_type, entity_id, action, field_name, old_value, new_value, changed_by)
+         SELECT c.organization_id, 'employee_schedule', c.id, 'update', 'start_date',
+                c.old_start_date::text, c.new_start_date::text, $2
+           FROM candidates c
+           JOIN changed ch ON ch.id = c.id
+         RETURNING entity_id
+       )
+       SELECT c.employee_id
+         FROM candidates c
+         JOIN changed ch ON ch.id = c.id
+         JOIN audited a ON a.entity_id = c.id`,
+      [orgId, req.userId]
+    );
+    res.json({ ok: true, corrected_count: result.rowCount });
+  } catch (err) {
+    logError('rh.employee_schedules.november_2026_correction', err);
+    res.status(500).json({ error: 'Erro ao corrigir jornadas de novembro de 2026' });
+  }
+});
+
 router.post('/employee-schedules', authenticate, async (req, res) => {
   try {
     await ensureTables();

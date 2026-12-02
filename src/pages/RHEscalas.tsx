@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
@@ -14,6 +14,7 @@ import { Plus, Trash2, Pencil, Users, Calendar } from "lucide-react";
 import {
   useSchedules, useSaveSchedule, useDeleteSchedule,
   useScheduleAssignments, useAssignSchedule, useRemoveAssignment,
+  useNovemberScheduleCorrectionPreview, useCorrectNovemberSchedules,
 } from "@/hooks/use-rh-schedules";
 import { useEmployees } from "@/hooks/use-rh";
 import { toast } from "sonner";
@@ -38,11 +39,18 @@ export default function RHEscalas() {
   const [form, setForm] = useState<any>({ ...EMPTY });
   const [assignOpen, setAssignOpen] = useState<any>(null);
   const [assignEmp, setAssignEmp] = useState<string>('');
+  const [novemberCorrectionOpen, setNovemberCorrectionOpen] = useState(false);
 
   const { data: schedules = [] } = useSchedules();
   const { data: employees = [] } = useEmployees({ status: 'ativo' });
+  const {
+    data: novemberCorrectionCandidates = [],
+    isLoading: loadingNovemberCorrection,
+    error: novemberCorrectionError,
+  } = useNovemberScheduleCorrectionPreview(novemberCorrectionOpen);
   const save = useSaveSchedule();
   const del = useDeleteSchedule();
+  const correctNovember = useCorrectNovemberSchedules();
 
   const openNew = () => { setForm({ ...EMPTY }); setOpen(true); };
   const openEdit = (s: any) => {
@@ -81,7 +89,12 @@ export default function RHEscalas() {
             <h1 className="text-2xl font-bold">Escalas de Trabalho</h1>
             <p className="text-sm text-muted-foreground">5x2, 6x1, 12x36 e escalas personalizadas com DSR e tolerância</p>
           </div>
-          <Button onClick={openNew}><Plus className="h-4 w-4 mr-1" /> Nova Escala</Button>
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={() => setNovemberCorrectionOpen(true)}>
+              <Calendar className="h-4 w-4 mr-1" /> Corrigir novembro/2026
+            </Button>
+            <Button onClick={openNew}><Plus className="h-4 w-4 mr-1" /> Nova Escala</Button>
+          </div>
         </div>
 
         <Card>
@@ -126,6 +139,67 @@ export default function RHEscalas() {
             </Table>
           </CardContent>
         </Card>
+
+        <Dialog open={novemberCorrectionOpen} onOpenChange={setNovemberCorrectionOpen}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Corrigir jornadas de novembro/2026</DialogTitle>
+              <DialogDescription>
+                A jornada atualmente vigente será aplicada desde 01/11. Para quem foi admitido depois dessa data,
+                o ajuste começa na data de admissão. A correção não altera outros meses nem as batidas.
+              </DialogDescription>
+            </DialogHeader>
+            {loadingNovemberCorrection ? (
+              <p className="text-sm text-muted-foreground">Verificando colaboradores...</p>
+            ) : novemberCorrectionError ? (
+              <p className="text-sm text-destructive">Não foi possível carregar a lista de colaboradores.</p>
+            ) : novemberCorrectionCandidates.length ? (
+              <div className="max-h-60 overflow-y-auto rounded border">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Colaborador</TableHead>
+                      <TableHead>Jornada</TableHead>
+                      <TableHead>Início atual</TableHead>
+                      <TableHead>Início corrigido</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {novemberCorrectionCandidates.map((candidate) => (
+                      <TableRow key={candidate.assignment_id}>
+                        <TableCell>{candidate.full_name}</TableCell>
+                        <TableCell>{candidate.schedule_name}</TableCell>
+                        <TableCell>{String(candidate.start_date).slice(0, 10).split('-').reverse().join('/')}</TableCell>
+                        <TableCell>{String(candidate.corrected_start_date).slice(0, 10).split('-').reverse().join('/')}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                Nenhum colaborador ativo precisa de correção. A rotina considera apenas jornadas vigentes atribuídas durante novembro.
+              </p>
+            )}
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setNovemberCorrectionOpen(false)}>Cancelar</Button>
+              <Button
+                disabled={!novemberCorrectionCandidates.length || loadingNovemberCorrection || Boolean(novemberCorrectionError) || correctNovember.isPending}
+                onClick={() => correctNovember.mutate(undefined, {
+                  onSuccess: (result) => {
+                    toast.success(`Jornada corrigida para ${result.corrected_count} colaborador(es)`);
+                    setNovemberCorrectionOpen(false);
+                  },
+                  onError: (error) => toast.error(
+                    `Não foi possível corrigir as jornadas: ${error instanceof Error ? error.message : 'erro desconhecido'}`,
+                  ),
+                })}
+              >
+                {correctNovember.isPending ? 'Corrigindo...' : 'Aplicar correção'}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
 
         {/* Escala editor */}
         <Dialog open={open} onOpenChange={setOpen}>

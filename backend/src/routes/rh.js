@@ -7,7 +7,6 @@ import {
   TZ,
   DEFAULT_ENTRY,
   DEFAULT_EXIT,
-  DEFAULT_PUNCH_TOLERANCE,
   formatHHMM,
   parseHHMMToMinutes,
   timeColumnToMinutes,
@@ -1315,7 +1314,7 @@ async function isPeriodClosed(orgId, employeeId, date) {
 // Turns one row of the generate_series query into a day of the card. The
 // punches arrive already grouped by the same civil date, so the grouping never
 // depends on JavaScript date arithmetic.
-function buildCartaoDay(row, { employee, organizationSchedule, tolerance, closure }) {
+function buildCartaoDay(row, { employee, organizationSchedule, closure }) {
   const date = toCharLocal(row.date) || String(row.date || '').slice(0, 10);
   const punches = Array.isArray(row.punches) ? row.punches : [];
   const isoDow = row.iso_dow || isoDowOf(row.date);
@@ -1392,7 +1391,6 @@ function buildCartaoDay(row, { employee, organizationSchedule, tolerance, closur
         punches,
         schedule: { entryMinutes: entry, exitMinutes: exit, expectedMinutes: expMin, breakMinutes: breakMin },
         dayType,
-        tolerance,
       });
       const workedCompat = bal.workedMinutes + justifiedMinutes;
       const delta = workedCompat - expMin;
@@ -1463,7 +1461,6 @@ function buildCartaoDay(row, { employee, organizationSchedule, tolerance, closur
     punches,
     schedule: { entryMinutes: entry, exitMinutes: exit, expectedMinutes, breakMinutes },
     dayType,
-    tolerance,
   });
 
   return {
@@ -1542,32 +1539,6 @@ function instantToSaoPauloClock(value) {
   return new Intl.DateTimeFormat('en-GB', {
     timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false,
   }).format(d);
-}
-
-// The RH settings panel stores the daily punch tolerance in the organization
-// work_schedule. An employee-specific value overrides it when configured.
-async function getCartaoTolerance(orgId, employeeId) {
-  const r = await query(
-    `SELECT e.punch_tolerance_minutes, o.work_schedule AS organization_work_schedule
-       FROM employees e
-       JOIN organizations o ON o.id = e.organization_id
-      WHERE e.id = $1 AND o.id = $2`,
-    [employeeId, orgId]
-  );
-  const row = r.rows[0];
-  if (!row) throw new Error('Colaborador não encontrado ao carregar tolerância de ponto');
-
-  const organizationSchedule = typeof row.organization_work_schedule === 'string'
-    ? JSON.parse(row.organization_work_schedule)
-    : row.organization_work_schedule;
-  const configured = row.punch_tolerance_minutes
-    ?? organizationSchedule?.punch_tolerance_minutes
-    ?? DEFAULT_PUNCH_TOLERANCE;
-  const minutes = Number(configured);
-  if (!Number.isFinite(minutes) || minutes < 0) {
-    throw new Error('Tolerância de ponto inválida');
-  }
-  return { minutes };
 }
 
 // work_schedules/employee_schedules are created at runtime by the schedule
@@ -1762,8 +1733,6 @@ router.get('/ponto/cartao', async (req, res) => {
       : null;
     const periodStart = admissionDate && start < admissionDate ? admissionDate : start;
 
-    const tolerance = await getCartaoTolerance(orgId, employee_id);
-
     const closedRes = await query(
       `SELECT reference_month, closed, closed_through, closed_at, reopened_at
          FROM rh_period_closures
@@ -1779,7 +1748,6 @@ router.get('/ponto/cartao', async (req, res) => {
     })).map((row) => buildCartaoDay(row, {
       employee,
       organizationSchedule,
-      tolerance,
       closure: closures.get(referenceMonthOf(row.date)) || null,
     }));
 
@@ -1794,7 +1762,7 @@ router.get('/ponto/cartao', async (req, res) => {
     const ytdDays = (await queryCartaoDays({
       employeeId: employee_id, orgId, start: ytdStart, end, capabilities,
     })).map((row) => buildCartaoDay(row, {
-      employee, organizationSchedule, tolerance, closure: null,
+      employee, organizationSchedule, closure: null,
     }));
     const ytdTotals = accumulate(ytdDays);
 

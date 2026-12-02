@@ -172,11 +172,11 @@ export function workedMinutes(punches, { tolerance = 0, expectedEntry = null, ex
 /**
  * Credit / debit for a day, in minutes.
  *
- * Credit is worked time beyond the expected workday. Debit is time short of it,
- * A daily tolerance is a grace threshold: a deficit within it is ignored,
- * while a deficit beyond it is recorded in full.
+ * Credit is worked time beyond the expected workday. Any time short of the
+ * expected workday is recorded as debit; punch tolerance does not alter the
+ * hours-bank balance.
  */
-export function dayBalance({ punches, schedule = {}, dayType = 'util', tolerance = {} }) {
+export function dayBalance({ punches, schedule = {}, dayType = 'util' }) {
   const worked = workedMinutes(punches, schedule);
   // The worked figure has the break off. Expected time has it off too, or a
   // normal day would look short by exactly the length of lunch.
@@ -203,24 +203,10 @@ export function dayBalance({ punches, schedule = {}, dayType = 'util', tolerance
       })();
   if (!expected) return result;
 
-  const legacyDailyTolerance = Math.max(
-    0,
-    Number(tolerance.late ?? 0),
-    Number(tolerance.early ?? 0),
-  );
-  const legacyToleranceConfigured = tolerance.late != null || tolerance.early != null;
-  const configuredTolerance = Number(
-    tolerance.minutes
-      ?? (legacyToleranceConfigured ? legacyDailyTolerance : DEFAULT_PUNCH_TOLERANCE)
-  );
-  const allowance = punches?.length
-    ? Number.isFinite(configuredTolerance) ? Math.max(0, configuredTolerance) : DEFAULT_PUNCH_TOLERANCE
-    : 0;
-
   const delta = worked - expected;
   if (delta > 0) {
     result.creditMinutes = delta;
-  } else if (Math.abs(delta) > allowance) {
+  } else if (delta < 0) {
     result.debitMinutes = Math.abs(delta);
   }
   return result;

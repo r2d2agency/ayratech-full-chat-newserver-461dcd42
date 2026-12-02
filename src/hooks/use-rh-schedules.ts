@@ -50,6 +50,39 @@ export function useRemoveAssignment() {
   });
 }
 
+export function useNovemberScheduleCorrectionPreview(enabled: boolean) {
+  return useQuery({
+    queryKey: ['rh-november-2026-schedule-correction-preview'],
+    queryFn: () => api<Array<{
+      assignment_id: string;
+      employee_id: string;
+      full_name: string;
+      schedule_name: string;
+      start_date: string;
+      corrected_start_date: string;
+    }>>('/api/rh/employee-schedules/november-2026-correction-preview'),
+    enabled,
+  });
+}
+
+export function useCorrectNovemberSchedules() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<{ ok: boolean; corrected_count: number }>(
+      '/api/rh/employee-schedules/november-2026-correction',
+      { method: 'POST', body: {} },
+    ),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['rh-schedules'] });
+      qc.invalidateQueries({ queryKey: ['rh-schedule-assignments'] });
+      qc.invalidateQueries({ queryKey: ['rh-employee-schedule'] });
+      qc.invalidateQueries({ queryKey: ['rh-cartao-ponto'] });
+      qc.invalidateQueries({ queryKey: ['rh-consolidated-timesheet'] });
+      qc.invalidateQueries({ queryKey: ['rh-november-2026-schedule-correction-preview'] });
+    },
+  });
+}
+
 export function useEmployeeSchedule(employeeId?: string) {
   return useQuery({
     queryKey: ['rh-employee-schedule', employeeId],
