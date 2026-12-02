@@ -1136,6 +1136,7 @@ router.get('/consolidated-timesheet', async (req, res) => {
     const params = [orgId];
     let idx = 2;
     if (employee_id) { sql += ` AND tp.employee_id = $${idx++}`; params.push(employee_id); }
+    sql += ` AND (e.admission_date IS NULL OR (tp.punched_at AT TIME ZONE 'America/Sao_Paulo')::date >= e.admission_date)`;
     
     // Default to today if no dates provided to ensure something appears
     const saoPauloToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
@@ -1744,7 +1745,7 @@ router.get('/ponto/cartao', async (req, res) => {
     await ensureCartaoSchema();
 
     const empRes = await query(
-      `SELECT e.id, e.full_name, e.cpf, e.position, e.work_schedule,
+      `SELECT e.id, e.full_name, e.cpf, e.position, e.work_schedule, e.admission_date,
               o.work_schedule AS organization_work_schedule
          FROM employees e
          LEFT JOIN organizations o ON o.id = e.organization_id
@@ -1754,6 +1755,12 @@ router.get('/ponto/cartao', async (req, res) => {
     const employee = empRes.rows[0];
     if (!employee) return res.status(404).json({ error: 'Colaborador não encontrado' });
     const organizationSchedule = employee.organization_work_schedule || null;
+    const admissionDate = employee.admission_date
+      ? employee.admission_date instanceof Date
+        ? employee.admission_date.toISOString().slice(0, 10)
+        : String(employee.admission_date).slice(0, 10)
+      : null;
+    const periodStart = admissionDate && start < admissionDate ? admissionDate : start;
 
     const tolerance = await getCartaoTolerance(orgId, employee_id);
 
@@ -1768,7 +1775,7 @@ router.get('/ponto/cartao', async (req, res) => {
 
     const capabilities = await getCartaoTableCapabilities(orgId);
     const days = (await queryCartaoDays({
-      employeeId: employee_id, orgId, start, end, capabilities,
+      employeeId: employee_id, orgId, start: periodStart, end, capabilities,
     })).map((row) => buildCartaoDay(row, {
       employee,
       organizationSchedule,
@@ -1783,8 +1790,9 @@ router.get('/ponto/cartao', async (req, res) => {
     // return zero for everyone. Same day-grid query as the visible period, so
     // the YTD figure and the on-screen rows are computed by identical code.
     const yearStart = `${String(start).slice(0, 4)}-01-01`;
+    const ytdStart = admissionDate && yearStart < admissionDate ? admissionDate : yearStart;
     const ytdDays = (await queryCartaoDays({
-      employeeId: employee_id, orgId, start: yearStart, end, capabilities,
+      employeeId: employee_id, orgId, start: ytdStart, end, capabilities,
     })).map((row) => buildCartaoDay(row, {
       employee, organizationSchedule, tolerance, closure: null,
     }));
@@ -1797,8 +1805,9 @@ router.get('/ponto/cartao', async (req, res) => {
         cpf: employee.cpf,
         position: employee.position,
         work_schedule: employee.work_schedule,
+        admission_date: admissionDate,
       },
-      period: { start, end },
+      period: { start: periodStart <= end ? periodStart : start, end },
       days,
       totals: periodTotals,
       // Saldo is worked minus what the employee's own schedule says those days
@@ -1807,7 +1816,7 @@ router.get('/ponto/cartao', async (req, res) => {
       // period that straddles two months would not survive a payroll review.
       monthBank: buildMonthBank(days),
       yearToDate: {
-        from: yearStart,
+        from: ytdStart,
         to: end,
         creditMinutes: ytdTotals.creditMinutes,
         debitMinutes: ytdTotals.debitMinutes,
