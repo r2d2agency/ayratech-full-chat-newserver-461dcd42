@@ -16,7 +16,7 @@ import { Progress } from "@/components/ui/progress";
 import { Calendar, ChevronLeft, ChevronRight, Plus, MapPin, Clock, User, UserPlus, Eye, Copy, Trash2, Edit, Filter, Repeat, Sparkles, Package, RefreshCw, X, CheckCircle2, Activity, Store, Info, ChevronsUpDown, Check, AlertTriangle, Camera, Boxes } from "lucide-react";
 import { cn } from "@/lib/utils";
 import AIRoutePlanner from "@/components/merch/AIRoutePlanner";
-import { useMerchRoutes, useCreateMerchRoute, useUpdateMerchRoute, useDeleteMerchRoute, useDuplicateMerchRoute, useBulkDeleteMerchRoutes, useBrandChecklists, useBrandPromoters, useRouteMixPreview, useRouteProducts, useAddRouteProduct, useRemoveRouteProduct, useSyncRouteProducts, useJustifyRoute, useAssignPromoter, useTransferPromoterRoutes } from "@/hooks/use-merch-routes";
+import { useMerchRoutes, useCreateMerchRoute, useUpdateMerchRoute, useUpdateRouteSeries, fetchRouteSeries, useDeleteMerchRoute, useDuplicateMerchRoute, useBulkDeleteMerchRoutes, useBrandChecklists, useBrandPromoters, useRouteMixPreview, useRouteProducts, useAddRouteProduct, useRemoveRouteProduct, useSyncRouteProducts, useJustifyRoute, useAssignPromoter, useTransferPromoterRoutes } from "@/hooks/use-merch-routes";
 import { useSuperadmin } from "@/hooks/use-superadmin";
 import { useAuth } from "@/contexts/AuthContext";
 import { useBrands, useBrandPdvs, usePdvBrands } from "@/hooks/use-merchandising";
@@ -57,7 +57,12 @@ export default function MerchRotas() {
   const [showFilters, setShowFilters] = useState(false);
   const [promoterOpen, setPromoterOpen] = useState(false);
   const [showAIPlanner, setShowAIPlanner] = useState(false);
-  const [scopeDialog, setScopeDialog] = useState<{ action: 'edit' | 'delete'; data?: any } | null>(null);
+  const [scopeDialog, setScopeDialog] = useState<{ action: 'edit' | 'delete'; route: any } | null>(null);
+  // Escopo escolhido antes de abrir o formulário; `series` só existe em "esta e todas futuras"
+  const [editScope, setEditScope] = useState<'single' | 'future'>('single');
+  const [editSeries, setEditSeries] = useState<any>(null);
+  const [loadingSeries, setLoadingSeries] = useState(false);
+  const [seriesConfirm, setSeriesConfirm] = useState<{ data: any; summary: any } | null>(null);
   const [justifyRoute, setJustifyRoute] = useState<any>(null);
   const [justifyReason, setJustifyReason] = useState('');
   const justifyMutation = useJustifyRoute();
@@ -99,6 +104,7 @@ export default function MerchRotas() {
   }, [employees]);
   const createRoute = useCreateMerchRoute();
   const updateRoute = useUpdateMerchRoute();
+  const updateSeries = useUpdateRouteSeries();
   const deleteRoute = useDeleteMerchRoute();
   const duplicateRoute = useDuplicateMerchRoute();
   const bulkDelete = useBulkDeleteMerchRoutes();
@@ -209,10 +215,14 @@ export default function MerchRotas() {
       brands: data.brands || []
     };
 
-    if (selectedRoute?.id && hasFutureSiblings(selectedRoute)) {
-      setScopeDialog({ action: 'edit', data: finalData });
+    if (selectedRoute?.id && editScope === 'future') {
+      // Calcula o impacto e só grava depois da confirmação
+      updateSeries.mutate({ id: selectedRoute.id, ...finalData, preview: true }, {
+        onSuccess: (summary: any) => setSeriesConfirm({ data: finalData, summary }),
+        onError: (err: any) => { toast.error(describeMutationError(err, 'Erro ao calcular a alteração'), { duration: 10000 }); },
+      });
     } else if (selectedRoute?.id) {
-      updateRoute.mutate({ id: selectedRoute.id, ...finalData }, {
+      updateRoute.mutate({ id: selectedRoute.id, ...data, _scope: 'single' }, {
         onSuccess: () => {
           toast.success('Rota atualizada');
           setSelectedRoute(null);
@@ -238,32 +248,68 @@ export default function MerchRotas() {
     }
   };
 
-  const handleDeleteIntent = () => {
-    if (selectedRoute?.id && hasFutureSiblings(selectedRoute)) {
-      setScopeDialog({ action: 'delete' });
-    } else if (selectedRoute?.id) {
-      deleteRoute.mutate({ id: selectedRoute.id }, { onSuccess: () => { toast.success('Rota excluída'); setSelectedRoute(null); } });
+  const isLockedRoute = (route: any) => ['in_progress', 'completed'].includes(route?.status);
+
+  const closeForm = () => { setShowCreate(false); setSelectedRoute(null); setEditSeries(null); setEditScope('single'); };
+
+  const openEdit = (route: any) => {
+    if (hasFutureSiblings(route) && !isLockedRoute(route)) {
+      setScopeDialog({ action: 'edit', route });
+    } else {
+      setEditScope('single');
+      setEditSeries(null);
+      setSelectedRoute(route);
     }
   };
 
-  const executeScopeAction = (scope: 'single' | 'future') => {
-    if (!selectedRoute?.id) return;
-    const routeId = selectedRoute.id;
-    const action = scopeDialog?.action;
-    const editData = scopeDialog?.data;
-    // Close dialog immediately so it doesn't stay open regardless of mutation outcome
-    setScopeDialog(null);
-    if (action === 'delete') {
-      deleteRoute.mutate({ id: routeId, scope }, {
-        onSuccess: () => { toast.success(scope === 'future' ? 'Rotas futuras excluídas' : 'Rota excluída'); setSelectedRoute(null); },
+  const handleDeleteIntent = (route: any) => {
+    if (!route?.id) return;
+    if (hasFutureSiblings(route)) {
+      setScopeDialog({ action: 'delete', route });
+    } else if (confirm('Excluir esta rota?')) {
+      deleteRoute.mutate({ id: route.id }, {
+        onSuccess: () => { toast.success('Rota excluída'); closeForm(); },
         onError: () => { toast.error('Erro ao excluir rota'); },
       });
-    } else if (action === 'edit' && editData) {
-      updateRoute.mutate({ id: routeId, ...editData, _scope: scope }, {
-        onSuccess: () => { toast.success(scope === 'future' ? 'Rotas futuras atualizadas' : 'Rota atualizada'); setSelectedRoute(null); },
-        onError: () => { toast.error('Erro ao atualizar rota'); },
-      });
     }
+  };
+
+  const executeScopeAction = async (scope: 'single' | 'future') => {
+    const route = scopeDialog?.route;
+    const action = scopeDialog?.action;
+    if (!route?.id) return;
+    if (action === 'delete') {
+      setScopeDialog(null);
+      deleteRoute.mutate({ id: route.id, scope }, {
+        onSuccess: () => { toast.success(scope === 'future' ? 'Rotas futuras excluídas' : 'Rota excluída'); closeForm(); },
+        onError: () => { toast.error('Erro ao excluir rota'); },
+      });
+      return;
+    }
+    let series = null;
+    if (scope === 'future') {
+      setLoadingSeries(true);
+      try {
+        series = await fetchRouteSeries(route.id);
+      } catch (err: any) {
+        toast.error(describeMutationError(err, 'Erro ao carregar a série'));
+        return;
+      } finally {
+        setLoadingSeries(false);
+      }
+    }
+    setScopeDialog(null);
+    setEditScope(scope);
+    setEditSeries(series);
+    setSelectedRoute(route);
+  };
+
+  const confirmSeriesUpdate = () => {
+    if (!selectedRoute?.id || !seriesConfirm) return;
+    updateSeries.mutate({ id: selectedRoute.id, ...seriesConfirm.data }, {
+      onSuccess: () => { toast.success('Série atualizada'); setSeriesConfirm(null); closeForm(); },
+      onError: (err: any) => { toast.error(describeMutationError(err, 'Erro ao atualizar a série'), { duration: 10000 }); },
+    });
   };
 
   const navigate = (dir: 'prev' | 'next') => {
@@ -762,7 +808,7 @@ export default function MerchRotas() {
                           if (locked) {
                             toast.info('Rota em execução: você só pode reatribuir promotor/supervisor ou editar observações. Mudanças de PDV, marca, checklist ou horário estão bloqueadas.');
                           }
-                          setSelectedRoute(viewRoute);
+                          openEdit(viewRoute);
                           setViewRoute(null);
                         }}
                       >
@@ -807,9 +853,8 @@ export default function MerchRotas() {
                     <Copy className="h-4 w-4 mr-1" /> Duplicar
                   </Button>
                   <Button variant="destructive" size="sm" onClick={() => {
-                    setSelectedRoute(viewRoute);
+                    handleDeleteIntent(viewRoute);
                     setViewRoute(null);
-                    setTimeout(() => handleDeleteIntent(), 100);
                   }}>
                     <Trash2 className="h-4 w-4" />
                   </Button>
@@ -824,11 +869,14 @@ export default function MerchRotas() {
         <RouteFormDialog
           open={showCreate || !!selectedRoute}
           route={selectedRoute}
-          onClose={() => { setShowCreate(false); setSelectedRoute(null); }}
+          scope={editScope}
+          series={editSeries}
+          saving={createRoute.isPending || updateRoute.isPending || updateSeries.isPending}
+          onClose={closeForm}
           pdvs={pdvs}
           employees={employees}
           onSave={handleSaveIntent}
-          onDelete={selectedRoute?.id ? handleDeleteIntent : undefined}
+          onDelete={selectedRoute?.id ? () => handleDeleteIntent(selectedRoute) : undefined}
           onDuplicate={selectedRoute?.id ? () => {
             duplicateRoute.mutate({ id: selectedRoute.id }, { onSuccess: () => { toast.success('Rota duplicada'); setSelectedRoute(null); } });
           } : undefined}
@@ -842,16 +890,49 @@ export default function MerchRotas() {
                 {scopeDialog?.action === 'delete' ? 'Excluir rota recorrente' : 'Editar rota recorrente'}
               </AlertDialogTitle>
               <AlertDialogDescription>
-                Esta rota faz parte de uma série recorrente. Deseja aplicar a {scopeDialog?.action === 'delete' ? 'exclusão' : 'alteração'} apenas nesta rota ou em todas as rotas futuras da série?
+                {scopeDialog?.action === 'delete'
+                  ? 'Esta rota faz parte de uma série recorrente. Deseja aplicar a exclusão apenas nesta rota ou em todas as rotas futuras da série?'
+                  : 'Esta rota faz parte de uma série recorrente. O que você quer editar? Em "Esta e todas futuras" você também pode mudar a recorrência e os dias de cada marca.'}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter className="flex-col sm:flex-row gap-2">
               <AlertDialogCancel>Cancelar</AlertDialogCancel>
-              <Button variant="outline" onClick={() => executeScopeAction('single')}>
+              <Button variant="outline" disabled={loadingSeries} onClick={() => executeScopeAction('single')}>
                 Apenas esta rota
               </Button>
-              <Button variant={scopeDialog?.action === 'delete' ? 'destructive' : 'default'} onClick={() => executeScopeAction('future')}>
-                Esta e todas futuras
+              <Button variant={scopeDialog?.action === 'delete' ? 'destructive' : 'default'} disabled={loadingSeries} onClick={() => executeScopeAction('future')}>
+                {loadingSeries ? 'Carregando...' : 'Esta e todas futuras'}
+              </Button>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
+        {/* Impacto da edição da série */}
+        <AlertDialog open={!!seriesConfirm} onOpenChange={(o) => !o && !updateSeries.isPending && setSeriesConfirm(null)}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Confirmar alteração da série</AlertDialogTitle>
+              <AlertDialogDescription asChild>
+                <div className="space-y-1">
+                  <p><b>{seriesConfirm?.summary?.updated || 0}</b> rota(s) existente(s) serão mantidas com os novos dados.</p>
+                  <p><b>{seriesConfirm?.summary?.created || 0}</b> rota(s) nova(s) serão criadas.</p>
+                  <p className={cn(seriesConfirm?.summary?.removed > 0 && 'text-destructive')}>
+                    <b>{seriesConfirm?.summary?.removed || 0}</b> rota(s) serão removidas
+                    {seriesConfirm?.summary?.removed > 0 && (
+                      <>: {seriesConfirm.summary.removed_dates.slice(0, 10).map((d: string) => format(parseISO(d), 'dd/MM')).join(', ')}
+                        {seriesConfirm.summary.removed > 10 && ' e outras'}</>
+                    )}.
+                  </p>
+                  {seriesConfirm?.summary?.kept > 0 && (
+                    <p>{seriesConfirm.summary.kept} rota(s) já iniciada(s), concluída(s) ou justificada(s) não mudam.</p>
+                  )}
+                </div>
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={updateSeries.isPending}>Voltar</AlertDialogCancel>
+              <Button disabled={updateSeries.isPending} onClick={confirmSeriesUpdate}>
+                {updateSeries.isPending ? 'Salvando...' : 'Confirmar'}
               </Button>
             </AlertDialogFooter>
           </AlertDialogContent>
@@ -1147,7 +1228,7 @@ export default function MerchRotas() {
 }
 
 // Route Form Dialog
-function RouteFormDialog({ open, route, onClose, pdvs, employees, onSave, onDelete, onDuplicate }: any) {
+function RouteFormDialog({ open, route, scope = 'single', series, saving, onClose, pdvs, employees, onSave, onDelete, onDuplicate }: any) {
   const [form, setForm] = useState<any>({});
   const [multiBrands, setMultiBrands] = useState<{ brand_id: string; checklist_id?: string; weekdays?: number[]; checklists?: { checklist_id: string; weekdays: number[] }[] }[]>([]);
   const [configuringBrandId, setConfiguringBrandId] = useState<string | null>(null);
@@ -1159,6 +1240,10 @@ function RouteFormDialog({ open, route, onClose, pdvs, employees, onSave, onDele
   const [promoterIds, setPromoterIds] = useState<string[]>([]);
   const [pdvIds, setPdvIds] = useState<string[]>([]);
   const isCreating = !route;
+  const isSeries = !isCreating && scope === 'future';
+  // Rota já iniciada: só promotor, duração, prioridade e observações podem mudar
+  const locked = !isCreating && ['in_progress', 'completed'].includes(route?.status);
+  const showRecurrence = isCreating || isSeries;
   const { data: brands = [] } = useBrands();
   // Em criação, usa todos os PDVs selecionados para buscar a união das marcas vinculadas
   const selectedPdvIds = isCreating ? pdvIds : (form.pdv_id ? [form.pdv_id] : []);
@@ -1187,7 +1272,8 @@ function RouteFormDialog({ open, route, onClose, pdvs, employees, onSave, onDele
     });
   }, [employees, brandPromoters]);
 
-  const displayProducts = route?.id ? routeProducts : mixPreview;
+  // Ao salvar, os produtos vêm do mix da marca no PDV; só a rota já iniciada mantém os seus
+  const displayProducts = locked ? routeProducts : mixPreview;
   const routeProductIds = new Set(routeProducts.map((p: any) => p.product_id));
   const WEEKDAY_LABELS = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
 
@@ -1305,7 +1391,7 @@ function RouteFormDialog({ open, route, onClose, pdvs, employees, onSave, onDele
   useEffect(() => {
     if (open) {
       if (route) {
-        console.log("Loading route for edit:", route);
+        setConfiguringBrandId(null);
         const rec = route.recurrence ? (typeof route.recurrence === 'string' ? JSON.parse(route.recurrence) : route.recurrence) : null;
         setForm({
           promoter_id: route.promoter_id, supervisor_id: route.supervisor_id,
@@ -1320,11 +1406,23 @@ function RouteFormDialog({ open, route, onClose, pdvs, employees, onSave, onDele
           recurrence_weekdays: rec?.weekdays || [],
         });
         
+        if (series) {
+          setForm((prev: any) => ({
+            ...prev,
+            visit_date: series.visit_date,
+            recurrence_type: series.recurrence_type,
+            recurrence_interval: series.recurrence_interval,
+            recurrence_until: series.recurrence_until,
+          }));
+          setMultiBrands(series.brands.map((b: any) => ({ ...b, checklist_id: b.checklists[0]?.checklist_id || '' })));
+          return;
+        }
+
         // Load multi-brand data with fallbacks
         const rawBrands = route.route_brands || route.brands;
         if (Array.isArray(rawBrands) && rawBrands.length > 0) {
           setMultiBrands(rawBrands.map((rb: any) => {
-            const ids: string[] = Array.isArray(rb.checklist_ids)
+            const ids: string[] = Array.isArray(rb.checklist_ids) && rb.checklist_ids.length > 0
               ? rb.checklist_ids
               : (rb.checklist_id ? [rb.checklist_id] : []);
             return {
@@ -1339,6 +1437,7 @@ function RouteFormDialog({ open, route, onClose, pdvs, employees, onSave, onDele
           setMultiBrands([{ 
             brand_id: route.brand_id, 
             checklist_id: route.checklist_id || null,
+            checklists: (Array.isArray(route.checklist_ids) ? route.checklist_ids : []).map((id: string) => ({ checklist_id: id, weekdays: [] })),
             weekdays: [],
           }]);
         } else {
@@ -1356,7 +1455,7 @@ function RouteFormDialog({ open, route, onClose, pdvs, employees, onSave, onDele
         setPdvIds([]);
       }
     }
-  }, [route, open]);
+  }, [route, open, series]);
 
   const handleAddMixProduct = (product: any) => {
     if (route?.id) {
@@ -1455,12 +1554,20 @@ function RouteFormDialog({ open, route, onClose, pdvs, employees, onSave, onDele
       return;
     }
 
-    // EDIÇÃO: mantém comportamento single
+    if (locked) {
+      onSave({
+        promoter_id: form.promoter_id, estimated_duration_min: form.estimated_duration_min,
+        priority: form.priority, notes: form.notes,
+      });
+      return;
+    }
+
+    // EDIÇÃO: desta rota ou da série
     if (!form.promoter_id || !form.pdv_id || multiBrands.length === 0) {
       toast.error('Preencha os campos obrigatórios (Promotor, PDV e Marcas)');
       return;
     }
-    const payload: any = { ...form, brands: brandsPayload };
+    const payload: any = { ...form, scheduled_time: form.scheduled_time || null, brands: brandsPayload };
     if (brandsPayload.length > 0) {
       payload.brand_id = brandsPayload[0].brand_id;
       payload.checklist_id = brandsPayload[0].checklist_id || null;
@@ -1474,7 +1581,16 @@ function RouteFormDialog({ open, route, onClose, pdvs, employees, onSave, onDele
     <Dialog open={open} onOpenChange={() => onClose()}>
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{route ? 'Editar Rota' : 'Nova Rota'}</DialogTitle>
+          <DialogTitle>{isCreating ? 'Nova Rota' : isSeries ? 'Editar Série de Rotas' : 'Editar Rota'}</DialogTitle>
+          {!isCreating && (
+            <DialogDescription>
+              {isSeries
+                ? `As mudanças valem a partir da data de início abaixo (${series?.future_count || 0} rota(s) futura(s) na série). Rotas passadas não mudam.`
+                : locked
+                  ? 'Rota já iniciada: só é possível mudar promotor, duração, prioridade e observações.'
+                  : `Somente a rota de ${route.visit_date ? format(parseISO(route.visit_date.split('T')[0]), 'dd/MM/yyyy') : 'hoje'} será alterada.`}
+            </DialogDescription>
+          )}
           {isMultiBrand && (
             <Badge className="bg-primary/20 text-primary w-fit">🏷️ Multi-marca ({multiBrands.length} marcas)</Badge>
           )}
@@ -1483,12 +1599,13 @@ function RouteFormDialog({ open, route, onClose, pdvs, employees, onSave, onDele
           <div className="grid grid-cols-2 gap-3">
             <div>
               <Label className="text-xs">Promotor(es) *</Label>
-              {isCreating ? (
                 <Popover open={promotersOpen} onOpenChange={(o) => { setPromotersOpen(o); if (!o) setPromoterSearch(''); }}>
                   <PopoverTrigger asChild>
                     <Button variant="outline" role="combobox" className="w-full justify-between">
                       <span className="truncate">
-                        {promoterIds.length === 0
+                        {!isCreating
+                          ? (employees.find((e: any) => e.id === form.promoter_id)?.full_name || route.promoter_name || 'Selecione o promotor')
+                          : promoterIds.length === 0
                           ? 'Selecione promotores'
                           : promoterIds.length === 1
                             ? (employees.find((e: any) => e.id === promoterIds[0])?.full_name || '1 promotor')
@@ -1507,9 +1624,14 @@ function RouteFormDialog({ open, route, onClose, pdvs, employees, onSave, onDele
                             .filter((e: any) => e?.id && (e.full_name || '').toLowerCase().includes(promoterSearch.toLowerCase()))
                             .map((e: any) => {
                               const isLinked = brandPromoters.some((bp: any) => bp.employee_id === e.id);
-                              const checked = promoterIds.includes(e.id);
+                              const checked = isCreating ? promoterIds.includes(e.id) : form.promoter_id === e.id;
                               return (
                                 <CommandItem key={e.id} value={e.full_name} onSelect={() => {
+                                  if (!isCreating) {
+                                    setForm({ ...form, promoter_id: e.id });
+                                    setPromotersOpen(false);
+                                    return;
+                                  }
                                   setPromoterIds(prev => prev.includes(e.id) ? prev.filter(x => x !== e.id) : [...prev, e.id]);
                                 }}>
                                   <Check className={cn("mr-2 h-4 w-4", checked ? "opacity-100" : "opacity-0")} />
@@ -1522,17 +1644,6 @@ function RouteFormDialog({ open, route, onClose, pdvs, employees, onSave, onDele
                     </Command>
                   </PopoverContent>
                 </Popover>
-              ) : (
-                <Select value={form.promoter_id || ''} onValueChange={v => setForm({ ...form, promoter_id: v })}>
-                  <SelectTrigger><SelectValue placeholder="Selecione" /></SelectTrigger>
-                  <SelectContent>
-                    {(sortedEmployees || []).filter((e: any) => e?.id).map((e: any) => {
-                      const isLinked = brandPromoters.some((bp: any) => bp.employee_id === e.id);
-                      return <SelectItem key={e.id} value={e.id}>{e.full_name}{isLinked ? ' ⭐' : ''}</SelectItem>;
-                    })}
-                  </SelectContent>
-                </Select>
-              )}
               {isCreating && promoterIds.length > 1 && (
                 <p className="text-[10px] text-muted-foreground mt-1">Uma rota será criada para cada promotor selecionado.</p>
               )}
@@ -1541,7 +1652,7 @@ function RouteFormDialog({ open, route, onClose, pdvs, employees, onSave, onDele
               <Label className="text-xs">PDV(s) *</Label>
               <Popover open={pdvOpen} onOpenChange={(o) => { setPdvOpen(o); if (!o) setPdvSearch(''); }}>
                 <PopoverTrigger asChild>
-                  <Button variant="outline" role="combobox" aria-expanded={pdvOpen} className="w-full justify-between">
+                  <Button variant="outline" role="combobox" aria-expanded={pdvOpen} disabled={locked} className="w-full justify-between">
                     <span className="truncate">
                       {isCreating
                         ? (pdvIds.length === 0
@@ -1603,16 +1714,16 @@ function RouteFormDialog({ open, route, onClose, pdvs, employees, onSave, onDele
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <Label className="text-xs">Data início *</Label>
-              <Input type="date" value={form.visit_date || ''} onChange={e => setForm({ ...form, visit_date: e.target.value })} />
+              <Label className="text-xs">{showRecurrence ? 'Data início *' : 'Data *'}</Label>
+              <Input type="date" disabled={locked} value={form.visit_date || ''} onChange={e => setForm({ ...form, visit_date: e.target.value })} />
             </div>
             <div>
               <Label className="text-xs">Horário</Label>
-              <Input type="time" value={form.scheduled_time || ''} onChange={e => setForm({ ...form, scheduled_time: e.target.value })} />
+              <Input type="time" disabled={locked} value={form.scheduled_time || ''} onChange={e => setForm({ ...form, scheduled_time: e.target.value })} />
             </div>
           </div>
 
-          {!route && (
+          {showRecurrence && (
             <div className="space-y-2 p-3 rounded-lg border bg-muted/30">
               <div className="flex items-center gap-2 text-sm font-medium">
                 <Repeat className="h-4 w-4 text-primary" /> Recorrência
@@ -1649,7 +1760,7 @@ function RouteFormDialog({ open, route, onClose, pdvs, employees, onSave, onDele
             </div>
           )}
 
-          <div className="space-y-3 p-3 rounded-lg border bg-muted/30">
+          <div className={cn("space-y-3 p-3 rounded-lg border bg-muted/30", locked && "pointer-events-none opacity-60")}>
             <div className="flex items-center justify-between">
               <div className="flex flex-col">
                 <div className="flex items-center gap-2 text-sm font-medium">
@@ -1727,7 +1838,7 @@ function RouteFormDialog({ open, route, onClose, pdvs, employees, onSave, onDele
                 
                 <BrandChecklistsEditor
                   brandId={configuringBrandId}
-                  showWeekdays={!route && (form.recurrence_type === 'weekly' || form.recurrence_type === 'daily')}
+                  showWeekdays={showRecurrence && (form.recurrence_type === 'weekly' || form.recurrence_type === 'daily')}
                   entries={(() => {
                     const cfg = multiBrands.find(b => b.brand_id === configuringBrandId);
                     if (cfg?.checklists && cfg.checklists.length > 0) return cfg.checklists;
@@ -1740,7 +1851,7 @@ function RouteFormDialog({ open, route, onClose, pdvs, employees, onSave, onDele
                 />
 
 
-                {!route && form.recurrence_type === 'weekly' && (
+                {showRecurrence && form.recurrence_type === 'weekly' && (
                   <div className="space-y-1 border-t pt-2">
                     <Label className="text-[10px] uppercase tracking-wider text-muted-foreground">Dias da semana desta marca</Label>
                     <div className="flex flex-wrap gap-1.5">
@@ -1828,7 +1939,7 @@ function RouteFormDialog({ open, route, onClose, pdvs, employees, onSave, onDele
               {onDelete && <Button variant="destructive" size="sm" onClick={onDelete}><Trash2 className="h-4 w-4 mr-2" /> Excluir</Button>}
             </div>
             <Button variant="outline" size="sm" onClick={onClose}>Cancelar</Button>
-            <Button size="sm" onClick={handleSave}>Salvar Rota</Button>
+            <Button size="sm" disabled={saving} onClick={handleSave}>{saving ? 'Aguarde...' : isSeries ? 'Revisar alteração' : 'Salvar Rota'}</Button>
           </DialogFooter>
         </div>
       </DialogContent>

@@ -99,6 +99,23 @@ export function useUpdateMerchRoute() {
   });
 }
 
+// Edição de "esta e todas futuras": configuração da série e gravação (preview=true só calcula o impacto)
+export const fetchRouteSeries = (id: string) => api<any>(`/api/merch/routes/${id}/series`);
+
+export function useUpdateRouteSeries() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...data }: any) => api<any>(`/api/merch/routes/${id}/series`, { method: 'PUT', body: data }),
+    onSuccess: (_res, vars: any) => {
+      if (vars.preview) return;
+      qc.invalidateQueries({ queryKey: ['merch-routes'] });
+      qc.invalidateQueries({ queryKey: ['merch-routes-live'] });
+      qc.invalidateQueries({ queryKey: ['merch-route'] });
+      qc.invalidateQueries({ queryKey: ['route-products'] });
+    },
+  });
+}
+
 export function useDeleteMerchRoute() {
   const qc = useQueryClient();
   return useMutation({

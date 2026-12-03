@@ -1,9 +1,15 @@
 import express from 'express';
-import { query } from '../db.js';
+import crypto from 'node:crypto';
+import { query, pool } from '../db.js';
 import { authenticate } from '../middleware/auth.js';
 import { idempotency } from '../middleware/idempotency.js';
 import { resolveOfflineInstant, saoPauloDateStr } from '../lib/offline-instant.js';
 import { logInfo, logError, logWarn } from '../logger.js';
+import {
+  MAX_SERIES_DATES, checklistsForWeekday, computeBrandWeekdays, diffSeries, generateRouteDates,
+  inferBrandsConfig, normalizeBrandChecklists, normalizeBrandsConfig, parseRecurrence,
+  pickLegacySeries, planSeries, sameSeriesConfig,
+} from '../lib/route-series.js';
 import { sendStockCountSummaryForRoute } from './stock-count.js';
 import { validatePdvLocation, ensurePdvGeofenceColumn } from '../lib/geofence.js';
 import {
@@ -154,37 +160,6 @@ async function ensureChecklistMergeColumns() {
   return checklistMergeColumnsReady;
 }
 
-// Normaliza o payload de checklists de uma marca:
-// aceita { checklists: [{checklist_id, weekdays}] } ou o legado { checklist_id, weekdays }
-function normalizeBrandChecklists(mb) {
-  if (!mb) return [];
-  if (Array.isArray(mb.checklists) && mb.checklists.length > 0) {
-    return mb.checklists
-      .filter((c) => c && c.checklist_id)
-      .map((c) => ({
-        checklist_id: c.checklist_id,
-        weekdays: Array.isArray(c.weekdays) ? c.weekdays.map(Number) : [],
-      }));
-  }
-  if (mb.checklist_id) {
-    return [{ checklist_id: mb.checklist_id, weekdays: Array.isArray(mb.weekdays) ? mb.weekdays.map(Number) : [] }];
-  }
-  return [];
-}
-
-// Retorna os checklists da marca aplicáveis numa data (0=Dom..6=Sáb).
-// Checklist sem dias definidos aplica-se em todas as datas geradas (catch-all).
-// Quando um checklist é restrito a dias específicos que incluem essa data,
-// ele tem prioridade exclusiva sobre os catch-all — evita que um checklist
-// antigo "todos os dias" seja mesclado (e dilua as regras) com um checklist
-// novo criado especificamente para aquele dia.
-function checklistsForWeekday(entries, weekday) {
-  if (!entries || entries.length === 0) return [];
-  const specific = entries.filter((c) => Array.isArray(c.weekdays) && c.weekdays.length > 0 && c.weekdays.includes(weekday));
-  if (specific.length > 0) return specific;
-  return entries.filter((c) => !c.weekdays || c.weekdays.length === 0);
-}
-
 function mergePhotoModes(modes) {
   const set = new Set(modes.filter(Boolean));
   if (set.size === 0) return null;
@@ -194,12 +169,12 @@ function mergePhotoModes(modes) {
 }
 
 // Mescla N checklists num objeto efetivo (união das exigências)
-async function computeMergedChecklist(checklistIds) {
+async function computeMergedChecklist(checklistIds, q = query) {
   const ids = [...new Set((checklistIds || []).filter(Boolean))];
   if (ids.length === 0) return null;
   let rows = [];
   try {
-    const r = await query(`SELECT * FROM brand_checklists WHERE id = ANY($1::uuid[])`, [ids]);
+    const r = await q(`SELECT * FROM brand_checklists WHERE id = ANY($1::uuid[])`, [ids]);
     rows = r.rows;
   } catch (e) { return null; }
   if (rows.length === 0) return null;
@@ -523,7 +498,7 @@ router.get('/routes', async (req, res) => {
       try {
         const ids = rows.map(r => r.id);
         const rbRes = await query(
-          `SELECT rb.route_id, rb.id, rb.brand_id, rb.checklist_id, rb.sort_order,
+          `SELECT rb.route_id, rb.id, rb.brand_id, rb.checklist_id, rb.checklist_ids, rb.sort_order,
                   rb.progress_pct as stored_progress_pct, rb.status as stored_status,
                   b.name as brand_name, bc.name as checklist_name,
                   COALESCE(rb.eff_checklist_type, bc.checklist_type, 'standard') as checklist_type,
@@ -789,86 +764,22 @@ router.post('/routes', async (req, res) => {
 
     // Per-brand weekdays (for weekly recurrence — applies for single or multi-brand)
     // Encoding: Sun=0, Mon=1..Sat=6 (matches JS getUTCDay)
-    const brandWeekdays = {}; // brand_id -> Set<number> (empty set = applies to all dates)
-    if (hasBrandsArray && recurrence_type === 'weekly') {
-      for (const mb of filteredMultiBrands) {
-        const wds = new Set(Array.isArray(mb.weekdays) ? mb.weekdays.map(Number) : []);
-        // A marca também precisa rodar nos dias exigidos por qualquer um dos seus checklists
-        const entries = brandChecklists[mb.brand_id] || [];
-        const anyChecklistAllDays = entries.length > 0 && entries.some((c) => !c.weekdays || c.weekdays.length === 0);
-        if (!anyChecklistAllDays) {
-          for (const c of entries) for (const w of (c.weekdays || [])) wds.add(Number(w));
-        } else {
-          wds.clear();
-        }
-        brandWeekdays[mb.brand_id] = wds;
-      }
-    }
+    const brandWeekdays = hasBrandsArray && recurrence_type === 'weekly'
+      ? computeBrandWeekdays(filteredMultiBrands)
+      : {};
 
-
-    // Effective weekdays for date generation = union of brand weekdays (fallback to recurrence_weekdays)
-    let effectiveWeekdays = recurrence_weekdays;
-    if (hasBrandsArray && recurrence_type === 'weekly') {
-      const union = new Set();
-      let anyBrandWithoutWeekdays = false;
-      for (const mb of filteredMultiBrands) {
-        const set = brandWeekdays[mb.brand_id];
-        if (!set || set.size === 0) { anyBrandWithoutWeekdays = true; }
-        else { for (const w of set) union.add(w); }
-      }
-      if (anyBrandWithoutWeekdays && Array.isArray(recurrence_weekdays)) {
-        for (const w of recurrence_weekdays) union.add(w);
-      }
-      if (union.size > 0) effectiveWeekdays = [...union];
-    }
-
-    // Build list of dates to create
-    const dates = [];
-    const startDate = new Date(visit_date + 'T12:00:00Z');
-    
-    if (!recurrence_type || recurrence_type === 'none') {
-      dates.push(visit_date);
-    } else {
-      const endDate = recurrence_until ? new Date(recurrence_until + 'T12:00:00Z') : new Date(startDate);
-      if (!recurrence_until) endDate.setMonth(endDate.getMonth() + 3); // default 3 months
-      const interval = recurrence_interval || 1;
-      
-      let current = new Date(startDate);
-      while (current <= endDate) {
-        if (recurrence_type === 'daily') {
-          dates.push(current.toISOString().split('T')[0]);
-          current.setDate(current.getDate() + interval);
-        } else if (recurrence_type === 'weekly') {
-          if (effectiveWeekdays && effectiveWeekdays.length > 0) {
-            const weekStart = new Date(current);
-            const dow = weekStart.getUTCDay(); // 0=Sun..6=Sat
-            const daysBackToMonday = dow === 0 ? 6 : dow - 1;
-            weekStart.setUTCDate(weekStart.getUTCDate() - daysBackToMonday);
-            for (const wd of effectiveWeekdays) {
-              const offset = wd === 0 ? 6 : wd - 1; // Mon=0..Sun=6
-              const d = new Date(weekStart);
-              d.setUTCDate(d.getUTCDate() + offset);
-              if (d >= startDate && d <= endDate) {
-                dates.push(d.toISOString().split('T')[0]);
-              }
-            }
-            current.setDate(current.getDate() + 7 * interval);
-          } else {
-            dates.push(current.toISOString().split('T')[0]);
-            current.setDate(current.getDate() + 7 * interval);
-          }
-        } else if (recurrence_type === 'monthly') {
-          dates.push(current.toISOString().split('T')[0]);
-          current.setMonth(current.getMonth() + interval);
-        }
-      }
-      const uniqueDates = [...new Set(dates)];
-      dates.length = 0;
-      dates.push(...uniqueDates.sort());
-    }
+    const dates = generateRouteDates({
+      visit_date, recurrence_type, recurrence_interval, recurrence_until, recurrence_weekdays,
+      brands: filteredMultiBrands,
+    });
 
     const recurrence = (recurrence_type && recurrence_type !== 'none')
-      ? JSON.stringify({ type: recurrence_type, interval: recurrence_interval || 1, until: recurrence_until, weekdays: recurrence_weekdays })
+      ? JSON.stringify({
+          type: recurrence_type, interval: recurrence_interval || 1, until: recurrence_until, weekdays: recurrence_weekdays,
+          // Identifica a série e guarda a configuração, para a edição abrir igual à criação
+          series_id: crypto.randomUUID(),
+          ...(hasBrandsArray ? { brands: normalizeBrandsConfig(filteredMultiBrands) } : {}),
+        })
       : null;
 
     const created = [];
@@ -1072,6 +983,10 @@ router.put('/routes/:id', async (req, res) => {
         await query('DELETE FROM route_brands WHERE route_id=$1', [req.params.id]);
         // Clear stale route_brand_id refs on executions so we can re-link cleanly
         try { await query('UPDATE route_product_executions SET route_brand_id=NULL WHERE route_id=$1', [req.params.id]); } catch {}
+        // Produtos pendentes são recriados abaixo, já ligados à marca certa
+        if (brandsPayload.length > 1) {
+          try { await query(`DELETE FROM route_product_executions WHERE route_id=$1 AND (status IS NULL OR status='pending')`, [req.params.id]); } catch {}
+        }
         const pdvIdForHydrate = req.body.pdv_id || old.pdv_id;
         const editDate = getDatePart(req.body.visit_date || old.visit_date);
         const editWeekday = editDate ? new Date(editDate + 'T12:00:00Z').getUTCDay() : null;
@@ -1295,7 +1210,8 @@ router.put('/routes/:id', async (req, res) => {
     // Re-hydrate products when pdv or brand changed
     const newPdv = req.body.pdv_id || old.pdv_id;
     const newBrand = req.body.brand_id || old.brand_id;
-    if (req.body.pdv_id !== undefined || req.body.brand_id !== undefined) {
+    const productsAlreadySynced = brandsPayload && brandsPayload.length > 1;
+    if (!productsAlreadySynced && (req.body.pdv_id !== undefined || req.body.brand_id !== undefined)) {
       try {
         await query(`DELETE FROM route_product_executions WHERE route_id=$1 AND (status IS NULL OR status='pending')`, [req.params.id]);
         const mixProducts = await query(
@@ -1318,6 +1234,300 @@ router.put('/routes/:id', async (req, res) => {
 
     res.json(result.rows[0]);
   } catch (err) { logError('routes.update', err); res.status(500).json({ error: 'Erro ao atualizar rota' }); }
+});
+
+// ===== EDIÇÃO DA SÉRIE ("esta e todas futuras") =====
+// A tela de edição usa o mesmo formulário da criação. O GET devolve a série
+// como configuração; o PUT refaz a programação a partir da rota editada.
+
+const SERIES_OPEN_STATUSES = ['scheduled', 'confirmed'];
+
+// Carrega a rota base e as demais da mesma série, com marcas e checklists.
+async function loadRouteSeries(routeId, orgId, q = query) {
+  const cols = `id, promoter_id, supervisor_id, pdv_id, brand_id, checklist_id, checklist_ids, visit_date::text AS visit_date,
+    scheduled_time::text AS scheduled_time, window_start, window_end, estimated_duration_min, priority, visit_type,
+    recurrence, notes, status, checkin_at, created_by, created_at`;
+  const base = (await q(`SELECT ${cols} FROM merch_routes WHERE id=$1 AND organization_id=$2`, [routeId, orgId])).rows[0];
+  if (!base) return null;
+  const rec = parseRecurrence(base.recurrence);
+  let rows = [base];
+  if (rec?.series_id) {
+    rows = (await q(
+      `SELECT ${cols} FROM merch_routes WHERE organization_id=$1 AND recurrence::text LIKE $2 ORDER BY visit_date`,
+      [orgId, `%${rec.series_id}%`]
+    )).rows;
+  } else if (rec?.type && rec.type !== 'none') {
+    const candidates = (await q(
+      `SELECT ${cols} FROM merch_routes
+        WHERE organization_id=$1 AND promoter_id IS NOT DISTINCT FROM $2 AND pdv_id IS NOT DISTINCT FROM $3
+          AND created_by IS NOT DISTINCT FROM $4
+          AND recurrence::text = (SELECT recurrence::text FROM merch_routes WHERE id=$5)`,
+      [orgId, base.promoter_id, base.pdv_id, base.created_by, routeId]
+    )).rows;
+    rows = pickLegacySeries(candidates, routeId);
+  }
+  rows.sort((a, b) => a.visit_date.localeCompare(b.visit_date));
+
+  const brandRows = (await q(
+    'SELECT route_id, brand_id, checklist_id, checklist_ids FROM route_brands WHERE route_id = ANY($1::uuid[]) ORDER BY sort_order',
+    [rows.map((r) => r.id)]
+  )).rows;
+  const idsOf = (r) => (Array.isArray(r.checklist_ids) && r.checklist_ids.length ? r.checklist_ids : [r.checklist_id].filter(Boolean));
+  for (const row of rows) {
+    const own = brandRows.filter((b) => b.route_id === row.id);
+    row.brands = own.length > 0
+      ? own.map((b) => ({ brand_id: b.brand_id, checklist_ids: idsOf(b) }))
+      : (row.brand_id ? [{ brand_id: row.brand_id, checklist_ids: idsOf(row) }] : []);
+  }
+
+  const today = (await q(`SELECT (NOW() AT TIME ZONE 'America/Sao_Paulo')::date::text AS today`)).rows[0].today;
+  const from = base.visit_date > today ? base.visit_date : today;
+  const isOpen = (r) => SERIES_OPEN_STATUSES.includes(r.status) && !r.checkin_at;
+  const future = rows.filter((r) => isOpen(r) && r.visit_date >= from);
+
+  // Configuração atual: a guardada na série ou, em séries antigas, a deduzida das rotas.
+  const reference = future[0] || base;
+  const refRec = parseRecurrence(reference.recurrence) || {};
+  let brands = normalizeBrandsConfig(refRec.brands);
+  if (brands.length === 0) {
+    const last = future[future.length - 1];
+    const longEnough = last && (new Date(last.visit_date) - new Date(future[0].visit_date)) >= 13 * 86400000;
+    const recent = new Date(new Date(`${from}T12:00:00Z`).getTime() - 28 * 86400000).toISOString().slice(0, 10);
+    const sample = longEnough ? future : rows.filter((r) => r.visit_date >= recent);
+    brands = inferBrandsConfig(sample.length > 0 ? sample : [base], refRec.type);
+  }
+  const lastDate = rows[rows.length - 1].visit_date;
+  return {
+    base, rows, today, isOpen, future,
+    seriesId: rec?.series_id || null,
+    config: {
+      visit_date: future[0]?.visit_date || from,
+      recurrence_type: refRec.type || 'none',
+      recurrence_interval: refRec.interval || 1,
+      recurrence_until: refRec.until || (lastDate > from ? lastDate : from),
+      brands,
+    },
+  };
+}
+
+// Grava marcas, checklists e produtos de uma rota ainda não iniciada.
+async function writeRouteBrands(q, { routeId, orgId, pdvId, brands, isMulti }) {
+  await q(`DELETE FROM route_product_executions WHERE route_id=$1 AND (status IS NULL OR status='pending')`, [routeId]);
+  if (!isMulti) await q('DELETE FROM route_brands WHERE route_id=$1', [routeId]);
+  else await q('DELETE FROM route_brands WHERE route_id=$1 AND NOT (brand_id = ANY($2::uuid[]))', [routeId, brands.map((b) => b.brand_id)]);
+
+  const cols = EFF_CHECKLIST_COLUMNS.map(([c]) => c);
+  for (let i = 0; i < brands.length; i++) {
+    const { brand_id } = brands[i];
+    let ids = brands[i].checklist_ids;
+    if (ids.length === 0) {
+      const def = await q(
+        'SELECT id FROM brand_checklists WHERE organization_id=$1 AND brand_id=$2 AND active=true ORDER BY created_at DESC LIMIT 1',
+        [orgId, brand_id]
+      );
+      ids = def.rows.map((r) => r.id);
+    }
+    let table = 'merch_routes';
+    let rowId = routeId;
+    if (isMulti) {
+      table = 'route_brands';
+      rowId = (await q(
+        `INSERT INTO route_brands (route_id, brand_id, checklist_id, sort_order) VALUES ($1,$2,$3,$4)
+         ON CONFLICT (route_id, brand_id) DO UPDATE SET checklist_id=EXCLUDED.checklist_id, sort_order=EXCLUDED.sort_order
+         RETURNING id`,
+        [routeId, brand_id, ids[0] || null, i]
+      )).rows[0].id;
+    } else {
+      await q('UPDATE merch_routes SET brand_id=$2, checklist_id=$3 WHERE id=$1', [routeId, brand_id, ids[0] || null]);
+    }
+    const merged = await computeMergedChecklist(ids, q);
+    await q(
+      `UPDATE ${table} SET checklist_ids=$2::jsonb, ${cols.map((c, n) => `${c}=$${n + 3}`).join(', ')} WHERE id=$1`,
+      [rowId, merged ? JSON.stringify(merged.checklist_ids) : null, ...cols.map((c) => (merged ? merged[c] : null))]
+    );
+    if (isMulti && merged?.eff_checklist_type === 'checkin_only') continue;
+    await q(
+      `INSERT INTO route_product_executions (route_id, product_id, category_id, route_brand_id)
+       SELECT $1, pbp.product_id, p.category_id, $2
+         FROM merch_pdv_brand_products pbp JOIN merch_products p ON p.id = pbp.product_id
+        WHERE pbp.pdv_id=$3 AND pbp.brand_id=$4 AND pbp.active=true
+       ON CONFLICT DO NOTHING`,
+      [routeId, isMulti ? rowId : null, pdvId, brand_id]
+    );
+  }
+  if (isMulti) {
+    await q('UPDATE merch_routes SET brand_id=NULL, checklist_id=NULL, checklist_ids=NULL WHERE id=$1', [routeId]);
+  }
+}
+
+router.get('/routes/:id/series', async (req, res) => {
+  try {
+    const org = await getOrgInfo(req.userId);
+    if (!org?.organization_id) return res.status(403).json({ error: 'Sem organização' });
+    await ensureChecklistMergeColumns();
+    const series = await loadRouteSeries(req.params.id, org.organization_id);
+    if (!series) return res.status(404).json({ error: 'Rota não encontrada' });
+    res.json({ ...series.config, future_count: series.future.length });
+  } catch (err) { logError('routes.series.get', err); res.status(500).json({ error: 'Erro ao carregar a série' }); }
+});
+
+// preview=true calcula o impacto e não grava nada.
+router.put('/routes/:id/series', async (req, res) => {
+  let client;
+  try {
+    const org = await getOrgInfo(req.userId);
+    if (!org?.organization_id) return res.status(403).json({ error: 'Sem organização' });
+    const orgId = org.organization_id;
+    const body = req.body || {};
+    const brands = normalizeBrandsConfig(body.brands);
+    const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
+    if (!body.promoter_id || !body.pdv_id || brands.length === 0) {
+      return res.status(400).json({ error: 'Preencha promotor, PDV e ao menos uma marca.' });
+    }
+    if (!isDate(body.visit_date)) return res.status(400).json({ error: 'Informe a data de início.' });
+    const recurring = ['daily', 'weekly', 'monthly'].includes(body.recurrence_type);
+    if (recurring && !isDate(body.recurrence_until)) return res.status(400).json({ error: 'Informe até quando a série se repete.' });
+    if (recurring && body.recurrence_until < body.visit_date) {
+      return res.status(400).json({ error: 'A data fim não pode ser anterior à data de início.' });
+    }
+    const days = recurring ? (new Date(body.recurrence_until) - new Date(body.visit_date)) / 86400000 : 0;
+    if (days > 3 * 366) return res.status(400).json({ error: 'A série pode ter no máximo 3 anos.' });
+
+    const inactive = await query(`SELECT name FROM merch_brands WHERE id = ANY($1::uuid[]) AND status IS DISTINCT FROM 'active'`, [brands.map((b) => b.brand_id)]);
+    if (inactive.rows.length) {
+      return res.status(400).json({ error: `Marca inativa na rota: ${inactive.rows.map((b) => b.name).join(', ')}. Remova para continuar.` });
+    }
+
+    await ensureRouteBrandsTables();
+    await ensureChecklistMergeColumns();
+    client = await pool.connect();
+    const q = (sql, params) => client.query(sql, params);
+    await q('BEGIN');
+    const fail = async (status, error) => { await q('ROLLBACK'); return res.status(status).json({ error }); };
+
+    // Trava a série para um check-in não acontecer no meio da alteração
+    const first = await loadRouteSeries(req.params.id, orgId, q);
+    if (!first) return await fail(404, 'Rota não encontrada');
+    await q('SELECT id FROM merch_routes WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE', [first.rows.map((r) => r.id)]);
+    const series = await loadRouteSeries(req.params.id, orgId, q);
+    const { base, config, today, rows, isOpen } = series;
+
+    if (body.pdv_id !== base.pdv_id) {
+      const pdv = await q('SELECT active FROM pdvs WHERE id=$1', [body.pdv_id]);
+      if (!pdv.rows.length) return await fail(400, 'PDV não encontrado.');
+      if (pdv.rows[0].active === false) return await fail(400, 'Este PDV está desativado e não pode receber novas rotas.');
+    }
+
+    const target = {
+      visit_date: body.visit_date,
+      recurrence_type: recurring ? body.recurrence_type : 'none',
+      recurrence_interval: Number(body.recurrence_interval) || 1,
+      recurrence_until: recurring ? body.recurrence_until : '',
+      brands,
+    };
+    const start = body.visit_date < base.visit_date ? body.visit_date : base.visit_date;
+    const cutoff = start > today ? start : today; // o passado nunca é alterado
+    const open = rows.filter((r) => isOpen(r) && r.visit_date >= cutoff);
+    const kept = rows.filter((r) => !isOpen(r) && r.visit_date >= cutoff);
+    // Sem mudança na programação, só os dados da rota mudam: rotas que alguém
+    // já removeu ou ajustou num dia específico continuam como estão.
+    const scheduleChanged = !sameSeriesConfig(target, config);
+    const pdvChanged = body.pdv_id !== base.pdv_id;
+    let diff = { update: open.map((row) => ({ row, brands: row.brands })), create: [], remove: [] };
+    if (scheduleChanged) {
+      const plan = planSeries(target);
+      if (plan.length > MAX_SERIES_DATES) return await fail(400, `A série teria ${plan.length} rotas. O máximo é ${MAX_SERIES_DATES}.`);
+      diff = diffSeries(plan, open, kept, cutoff);
+      if (diff.update.length + diff.create.length === 0) {
+        return await fail(400, 'Com estes dias e datas nenhuma rota seria criada a partir de hoje.');
+      }
+    }
+    const summary = {
+      updated: diff.update.length, created: diff.create.length, removed: diff.remove.length, kept: kept.length,
+      removed_dates: diff.remove.map((r) => r.visit_date).slice(0, 60),
+    };
+    if (body.preview) {
+      await q('ROLLBACK');
+      return res.json({ ...summary, preview: true });
+    }
+
+    // Só os campos que a pessoa mudou são propagados, para manter ajustes de um dia
+    const clean = (v) => (v === '' || v === undefined ? null : v);
+    const comparable = (f, v) => String(clean(v) ?? '').slice(0, f === 'scheduled_time' ? 5 : undefined);
+    const changed = ['promoter_id', 'pdv_id', 'scheduled_time', 'estimated_duration_min', 'priority', 'notes']
+      .filter((f) => body[f] !== undefined && comparable(f, body[f]) !== comparable(f, base[f]));
+    const isMulti = brands.length > 1;
+    const seriesId = series.seriesId || crypto.randomUUID();
+    const recurrence = JSON.stringify({
+      type: target.recurrence_type, interval: target.recurrence_interval, until: target.recurrence_until,
+      series_id: seriesId, brands,
+    });
+
+    const updateIds = diff.update.map((u) => u.row.id);
+    if (updateIds.length > 0) {
+      const sets = changed.map((f, i) => `${f}=$${i + 3}`);
+      await q(
+        `UPDATE merch_routes SET ${['recurrence=$2', ...sets].join(', ')}, updated_at=NOW() WHERE id = ANY($1::uuid[])`,
+        [updateIds, scheduleChanged ? recurrence : JSON.stringify({
+          type: config.recurrence_type, interval: config.recurrence_interval, until: config.recurrence_until,
+          series_id: seriesId, brands: config.brands,
+        }), ...changed.map((f) => clean(body[f]))]
+      );
+    }
+    // Séries antigas ganham identificador também nas rotas que não mudam
+    if (!series.seriesId) {
+      for (const row of rows) {
+        if (updateIds.includes(row.id)) continue;
+        await q('UPDATE merch_routes SET recurrence=$2 WHERE id=$1',
+          [row.id, JSON.stringify({ ...parseRecurrence(row.recurrence), series_id: seriesId })]);
+      }
+    }
+    const brandsSig = (list) => JSON.stringify(list.map((b) => [b.brand_id, [...b.checklist_ids].sort()]).sort());
+    for (const { row, brands: rowBrands } of diff.update) {
+      const sameShape = (row.brand_id === null) === isMulti;
+      const usesDefault = rowBrands.some((b) => b.checklist_ids.length === 0);
+      if (!pdvChanged && (!scheduleChanged || (sameShape && !usesDefault && brandsSig(rowBrands) === brandsSig(row.brands)))) continue;
+      await writeRouteBrands(q, {
+        routeId: row.id, orgId, pdvId: changed.includes('pdv_id') ? body.pdv_id : row.pdv_id, brands: rowBrands,
+        isMulti: scheduleChanged ? isMulti : row.brand_id === null,
+      });
+    }
+    for (const item of diff.create) {
+      const ins = await q(
+        `INSERT INTO merch_routes (organization_id, promoter_id, supervisor_id, pdv_id, brand_id, visit_date, scheduled_time,
+           window_start, window_end, estimated_duration_min, priority, visit_type, recurrence, notes, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
+        [orgId, body.promoter_id, base.supervisor_id, body.pdv_id, isMulti ? null : item.brands[0].brand_id, item.date,
+          clean(body.scheduled_time), base.window_start, base.window_end, body.estimated_duration_min || 60,
+          body.priority || 'normal', base.visit_type || 'regular', recurrence, clean(body.notes), req.userId]
+      );
+      await writeRouteBrands(q, { routeId: ins.rows[0].id, orgId, pdvId: body.pdv_id, brands: item.brands, isMulti });
+    }
+    if (diff.remove.length > 0) {
+      const ids = diff.remove.map((r) => r.id);
+      await q('DELETE FROM route_product_executions WHERE route_id = ANY($1::uuid[])', [ids]);
+      await q('DELETE FROM route_brands WHERE route_id = ANY($1::uuid[])', [ids]);
+      await q('DELETE FROM merch_routes WHERE id = ANY($1::uuid[]) AND organization_id=$2', [ids, orgId]);
+    }
+    if (updateIds.includes(base.id)) {
+      for (const f of changed) {
+        await q(
+          `INSERT INTO route_edit_audit_logs (route_id, field_changed, old_value, new_value, edited_by, editor_role, source, reason, route_was_completed)
+           VALUES ($1,$2,$3,$4,$5,'admin','web',$6,false)`,
+          [base.id, f, String(base[f] ?? ''), String(body[f] ?? ''), req.userId, 'Edição da série (esta e futuras)']
+        );
+      }
+    }
+    await q('COMMIT');
+    logInfo('routes.series_updated', { base_route: base.id, series_id: seriesId, ...summary, removed_dates: undefined });
+    res.json(summary);
+  } catch (err) {
+    if (client) await client.query('ROLLBACK').catch(() => {});
+    logError('routes.series.update', err);
+    res.status(500).json({ error: 'Erro ao atualizar a série. Nada foi alterado.', detail: err?.message });
+  } finally {
+    client?.release();
+  }
 });
 
 // Admin/Supervisor: Manually complete a route
