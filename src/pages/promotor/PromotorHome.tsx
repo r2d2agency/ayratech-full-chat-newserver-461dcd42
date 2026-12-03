@@ -26,7 +26,15 @@ import { ptBR } from "date-fns/locale";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { logger } from "@/lib/logger";
 import { api } from "@/lib/api";
+import { db } from "@/lib/offline-db";
+import { useLiveQuery } from "dexie-react-hooks";
+import { getPosition } from "@/lib/get-position";
+import { recordLocalAction } from "@/lib/offline-actions";
+import { applyActionsToRoute, type LocalAction } from "@/lib/offline-overlay";
+import { preloadPromotorRoutes } from "@/lib/offline-preload";
+import { waitForUploadedPhoto } from "@/lib/uploaded-photo";
 import { cn } from "@/lib/utils";
+import { isTerminalCall } from "@/lib/offline-queue-rules";
 import { SyncStatusIndicator } from "@/components/promotor/SyncStatusIndicator";
 import { routeSlotKey, hasCheckinForSlot, hasCheckoutForSlot, visitSlotKey, hhmmToMinutes, evaluateCheckinWindow, currentSaoPauloMinutes } from "@/lib/route-slot";
 
@@ -48,13 +56,17 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 function PendingJustificationsGate() {
-  const { data: pending = [], isLoading } = usePromotorPendingJustifications();
+  const { data: allPending = [], isLoading } = usePromotorPendingJustifications();
+  // Rota feita offline e ainda na fila não precisa de justificativa.
+  const queued = useLiveQuery(() => db.pending_api_calls.toArray().then(calls => calls.filter(c => !isTerminalCall(c)).map(c => c.url)));
+  const pending = allPending.filter((r: any) => !(queued || []).some(url => url.includes(`/routes/${r.id}/`)));
   const justify = usePromotorJustifyRoute();
   const { toast } = useToast();
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const [submittingId, setSubmittingId] = useState<string | null>(null);
 
-  if (isLoading || !pending.length) return null;
+  // Sem internet não há como enviar a justificativa: não travar o app.
+  if (isLoading || !queued || !pending.length || !navigator.onLine) return null;
 
   const submit = async (r: any) => {
     const reason = (reasons[r.id] || '').trim();
@@ -236,18 +248,10 @@ export default function PromotorHome() {
 
   // Auto-preload data whenever we have routes and are online
   useEffect(() => {
-    if (isOnline && todayRoutes.length > 0 && !isPreloading) {
-      const hasUncachedRoutes = todayRoutes.some((r: any) => {
-        const state = queryClient.getQueryState(['promotor-route', r.id]);
-        return !state || state.status === 'error';
-      });
-
-      if (hasUncachedRoutes) {
-        logger.info('[Auto-Preload] Iniciando pré-carregamento automático de rotas');
-        handlePreloadData();
-      }
-    }
-  }, [isOnline, todayRoutes.length, queryClient]);
+    // Baixa hoje e amanhã em segundo plano; só busca o que está desatualizado.
+    if (isOnline && data) void preloadPromotorRoutes(queryClient, todayRoutes).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOnline, !!data, todayRoutes.length, queryClient]);
 
   // PDVs (por SLOT) onde todas as rotas daquele horário foram concluídas mas o
   // checkout da visita ainda não foi feito.
@@ -403,15 +407,9 @@ export default function PromotorHome() {
     try {
       logger.info('[handlePdvCheckin] Iniciando check-in da loja', { pdvId });
       
-      const pos = await new Promise<GeolocationPosition>((resolve, reject) =>
-        navigator.geolocation.getCurrentPosition(resolve, reject, { 
-          enableHighAccuracy: true, 
-          timeout: 15000,
-          maximumAge: 0
-        })
-      ).catch(err => {
+      const pos = await getPosition().catch(err => {
         logger.error('[handlePdvCheckin] Erro de GPS', { err, pdvId });
-        throw new Error('Não foi possível obter sua localização. Verifique se o GPS está ativado.');
+        throw err;
       });
 
       const baseUrl = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
@@ -511,42 +509,47 @@ export default function PromotorHome() {
         queryClient.invalidateQueries({ queryKey: ['promotor-home'] });
       };
 
-      if (!isOnline) {
+      // Grava na fila do aparelho e libera a rota na hora.
+      const checkinOffline = async () => {
+        const at = new Date().toISOString();
         await queueApiCall({
           url: `/api/merch/promotor/routes/${routeForPdv.id}/checkin`,
           method: 'POST',
-          body,
+          body: { ...body, pdv_id: pdvId, offline_at: at },
           headers: {
             'Authorization': `Bearer ${localStorage.getItem('promotor_token') || localStorage.getItem('auth_token')}`
           },
           dependsOnUploadId: effectivePhoto.startsWith('local-file://') ? effectivePhoto.replace('local-file://', '') : undefined
         });
-
-        // toast({ title: 'Check-in salvo offline!', description: 'Será sincronizado automaticamente.' });
-        markPdvRoutesCheckedIn();
+        const action: LocalAction = { type: 'checkin', routeId: routeForPdv.id, pdvId, slotKey: slot, timestamp: at, payload: { photoUrl: effectivePhoto } };
+        await recordLocalAction(queryClient, action);
+        queryClient.setQueryData(['promotor-route', routeForPdv.id], (old: any) => applyActionsToRoute(old, [action]));
+        toast({ title: 'Check-in salvo no aparelho', description: 'Será enviado quando houver internet.' });
         setShowPdvCheckin(false);
         setPdvCheckinPhoto('');
+        navigate(`/promotor/rota/${routeForPdv.id}`, { replace: true });
+      };
 
-        // Mesmo em offline limpamos caches para não reapresentar tela de check-in
-        // ao navegar. O UI otimista + queueApiCall + sync vai atualizar depois.
-        queryClient.removeQueries({ queryKey: ['promotor-route', routeForPdv.id] });
-        queryClient.removeQueries({ queryKey: ['promotor-agenda'] });
-        queryClient.removeQueries({ queryKey: ['promotor-home'] });
+      // A foto vai primeiro: o servidor não pode receber um endereço local.
+      const photoUrl = isOnline ? await waitForUploadedPhoto(effectivePhoto) : null;
+      if (!photoUrl) return await checkinOffline();
 
-        setTimeout(() => navigate(`/promotor/rota/${routeForPdv.id}`, { replace: true }), 150);
-        return;
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(localStorage.getItem('promotor_token') || localStorage.getItem('auth_token') 
+                ? { 'Authorization': `Bearer ${localStorage.getItem('promotor_token') || localStorage.getItem('auth_token')}` } 
+                : {})
+          },
+          body: JSON.stringify({ ...body, photo_url: photoUrl }),
+        });
+      } catch (networkError: any) {
+        logger.warn('[handlePdvCheckin] Sem resposta do servidor, usando a fila', { error: networkError?.message });
+        return await checkinOffline();
       }
-
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(localStorage.getItem('promotor_token') || localStorage.getItem('auth_token') 
-              ? { 'Authorization': `Bearer ${localStorage.getItem('promotor_token') || localStorage.getItem('auth_token')}` } 
-              : {})
-        },
-        body: JSON.stringify(body),
-      });
 
       let result;
       const rawResponse = await response.text();
@@ -707,9 +710,7 @@ export default function PromotorHome() {
     try {
       // Offline o GPS pode demorar/falhar; a fila guarda as coordenadas que
       // existirem e o checkout não pode travar por isso.
-      const pos = await new Promise<GeolocationPosition | null>((resolve) =>
-        navigator.geolocation.getCurrentPosition(resolve, () => resolve(null), { enableHighAccuracy: true, timeout: 10000 })
-      ).catch(() => null);
+      const pos = await getPosition().catch(() => null);
       const token = localStorage.getItem('promotor_token') || localStorage.getItem('auth_token') || '';
       const headers: Record<string, string> = {
         'Content-Type': 'application/json'
@@ -731,27 +732,37 @@ export default function PromotorHome() {
         status_override: !pdvCheckoutPhoto ? 'awaiting_photo' : 'completed'
       };
 
-      if (!isOnline) {
+      const checkoutOffline = async () => {
+        const at = new Date().toISOString();
         await queueApiCall({
           url: '/api/merch/promotor/pdv-checkout',
           method: 'POST',
-          body,
+          body: { ...body, offline_at: at },
           headers: token ? { 'Authorization': `Bearer ${token}` } : {},
           dependsOnUploadId: pdvCheckoutPhoto.startsWith('local-file://') ? pdvCheckoutPhoto.replace('local-file://', '') : undefined
         });
-
-        // toast({ title: 'Checkout salvo offline!', description: 'Será sincronizado automaticamente.' });
+        const action: LocalAction = { type: 'pdv_checkout', routeId, pdvId, slotKey, timestamp: at };
+        await recordLocalAction(queryClient, action);
+        toast({ title: 'Checkout salvo no aparelho', description: 'Será enviado quando houver internet.' });
         setShowPdvCheckout(false);
         setPdvCheckoutPhoto('');
         setPdvCheckoutNotes('');
-        setPunchLoading(false); // Reset loading state
-        return;
-      }
+      };
 
-      const response = await fetch(url, {
-        method: 'POST', headers,
-        body: JSON.stringify(body),
-      });
+      // Conclusões da rota ainda na fila precisam chegar antes do checkout.
+      const hasQueued = (await db.pending_api_calls.toArray()).some(c => !isTerminalCall(c));
+      const photoUrl = isOnline && !hasQueued && pdvCheckoutPhoto ? await waitForUploadedPhoto(pdvCheckoutPhoto) : null;
+      if (!isOnline || hasQueued || (pdvCheckoutPhoto && !photoUrl)) return await checkoutOffline();
+
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          method: 'POST', headers,
+          body: JSON.stringify({ ...body, photo_url: photoUrl || undefined }),
+        });
+      } catch {
+        return await checkoutOffline();
+      }
       const result = await response.json();
       if (!response.ok) throw new Error(result?.error || 'Erro');
       toast({ title: 'Checkout do PDV realizado!' });
@@ -763,7 +774,7 @@ export default function PromotorHome() {
     } finally {
       setPdvCheckoutLoading(false);
     }
-  }, [pdvCheckoutPhoto, pdvCheckoutNotes, toast]);
+  }, [pdvCheckoutPhoto, pdvCheckoutNotes, toast, isOnline, queueApiCall, queryClient]);
 
   const handleQrScan = async (scannedId: string) => {
     setQrLoading(true);
@@ -805,17 +816,15 @@ export default function PromotorHome() {
   */
 
   useEffect(() => {
-    if (!navigator.geolocation) { setGpsStatus('off'); return; }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => { 
-        setCurrentPos({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy }); 
-        setGpsStatus('active'); 
+    getPosition().then(
+      (pos) => {
+        setCurrentPos({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy });
+        setGpsStatus('active');
       },
-      (err) => { 
+      (err) => {
         console.warn('[GPS] Background check failed:', err);
-        setGpsStatus(err.code === 1 ? 'denied' : 'off'); 
+        setGpsStatus(/Permissão/.test(err.message) ? 'denied' : 'off');
       },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
   }, []);
 
@@ -865,8 +874,10 @@ export default function PromotorHome() {
     entrada: '🟢 Entrada', saida_intervalo: '🟡 Saída Intervalo', retorno_intervalo: '🔵 Retorno Intervalo', saida: '🔴 Saída', extraordinaria: '⚪ Extra'
   };
 
-  const canPunch = isPunchEligible && (scheduleStatus?.is_within_schedule || scheduleStatus?.has_overtime_approval);
-  const isOutsideSchedule = scheduleStatus && !scheduleStatus.is_within_schedule;
+  const canPunch = isPunchEligible && (!isOnline || scheduleStatus?.is_within_schedule || scheduleStatus?.has_overtime_approval);
+  // Offline a jornada salva pode estar desatualizada: registra a batida e o
+  // servidor valida pela hora em que ela foi feita.
+  const isOutsideSchedule = isOnline && scheduleStatus && !scheduleStatus.is_within_schedule;
 
   const handlePunch = async (facialVerified = false) => {
     if (gpsStatus !== 'active' || !currentPos) {
@@ -907,35 +918,46 @@ export default function PromotorHome() {
     try {
       const pdvId = dailyAssignment?.pdv_id || availablePdvs[0]?.id;
       const punchType = getNextPunchType();
+      const punchedAt = new Date().toISOString();
+      // Posição do momento da batida; a da abertura da tela pode ser antiga.
+      const fresh = await getPosition().catch(() => null);
+      const position = fresh ? { lat: fresh.coords.latitude, lng: fresh.coords.longitude, accuracy: fresh.coords.accuracy } : currentPos;
       const body = {
         punch_type: punchType,
-        latitude: currentPos.lat,
-        longitude: currentPos.lng,
-        accuracy_meters: currentPos.accuracy,
+        latitude: position.lat,
+        longitude: position.lng,
+        accuracy_meters: position.accuracy,
         pdv_id: pdvId,
         facial_verified: facialVerified || undefined,
-        offline_timestamp: !isOnline ? new Date().toISOString() : undefined,
       };
 
-      if (!isOnline) {
+      const punchOffline = async () => {
+        const localId = `punch_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         await queueApiCall({
           url: '/api/promotor/punch',
           method: 'POST',
-          body,
+          body: { ...body, is_offline: true, offline_local_time: punchedAt, local_id: localId },
           headers: {
             'Authorization': `Bearer ${localStorage.getItem('promotor_token') || localStorage.getItem('auth_token')}`
           }
         });
+        await recordLocalAction(queryClient, { type: 'punch', slotKey: localId, timestamp: punchedAt, payload: { punch_type: punchType } });
 
-        /* toast({ 
-          title: 'Ponto salvo offline!', 
-          description: `Bateu: ${PUNCH_LABELS[punchType]}. Será sincronizado ao voltar a internet.` 
-        }); */
+        toast({ title: 'Ponto salvo no aparelho', description: `${PUNCH_LABELS[punchType]} às ${format(new Date(punchedAt), 'HH:mm')}. Será enviado quando houver internet.` });
+      };
 
-        return;
+      // Há ponto ou check-in na fila: este entra atrás, para manter a ordem.
+      const hasQueued = (await db.pending_api_calls.toArray())
+        .some(c => !isTerminalCall(c) && (c.url.endsWith('/api/promotor/punch') || c.url.endsWith('/checkin')));
+      if (!isOnline || hasQueued) return await punchOffline();
+
+      try {
+        await punch.mutateAsync(body);
+      } catch (err: any) {
+        // Sem resposta do servidor = sem internet de verdade. Recusa segue abaixo.
+        if (typeof err?.status === 'number') throw err;
+        return await punchOffline();
       }
-
-      await punch.mutateAsync(body);
       toast({ title: 'Ponto registrado!', description: PUNCH_LABELS[punchType] });
     } catch (err: any) {
       const resp = (err as any)?.response || null;
@@ -1041,29 +1063,9 @@ export default function PromotorHome() {
     logger.info('[Preload] Iniciando download de dados para uso offline', { routeCount: todayRoutes.length });
     
     try {
-      let completed = 0;
-      const total = todayRoutes.length;
-      
-      for (const route of todayRoutes) {
-        // Prefetch each route detail. React Query will store this in its cache.
-        await queryClient.prefetchQuery({
-          queryKey: ['promotor-route', route.id],
-          queryFn: async () => {
-            const token = localStorage.getItem('promotor_token') || localStorage.getItem('auth_token');
-            const url = `${(import.meta.env.VITE_API_URL || '').replace(/\/$/, '')}/api/merch/promotor/routes/${route.id}`;
-            const res = await fetch(url, {
-              headers: { 'Authorization': `Bearer ${token}` }
-            });
-            if (!res.ok) throw new Error('Falha ao baixar rota');
-            return res.json();
-          },
-          staleTime: 1000 * 60 * 60 * 24,
-        });
-        
-        completed++;
-        setPreloadProgress(Math.round((completed / total) * 100));
-      }
-      
+      const { total, failed } = await preloadPromotorRoutes(queryClient, todayRoutes, { force: true, onProgress: setPreloadProgress });
+      if (failed) throw new Error(`${failed} rota(s) não foram baixadas`);
+
       toast({ 
         title: 'Dados baixados!', 
         description: `${total} rotas e checklists preparados para uso offline.`,

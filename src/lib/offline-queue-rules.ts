@@ -1,0 +1,89 @@
+// Regras puras da fila offline (sem Dexie/React), testadas em
+// tests/offline.test.ts.
+
+export const MAX_API_ATTEMPTS = 50;
+export const TERMINAL_MARKER = '(não será reenviado automaticamente)';
+
+export interface QueueItem {
+  id?: number;
+  url: string;
+  method?: string;
+  body?: any;
+  status?: string;
+  error?: string;
+  attempts?: number;
+  accountKey?: string | null;
+}
+
+export function isTerminalCall(call: QueueItem): boolean {
+  return call.status === 'failed' &&
+    ((call.attempts || 0) >= MAX_API_ATTEMPTS || !!call.error?.includes(TERMINAL_MARKER));
+}
+
+export type FailureKind = 'network' | 'auth' | 'already_done' | 'retry' | 'rejected';
+
+/** Decide o que fazer com uma chamada da fila que falhou. */
+export function classifyFailure(url: string, status: number | undefined, response: any): FailureKind {
+  if (typeof status !== 'number') return 'network';
+  if (status === 401) return 'auth';
+  if (status === 408 || status === 425 || status === 429 || status >= 500) return 'retry';
+  const code = response?.error_code || response?.code || response?.error;
+  // A 1ª tentativa chegou ao servidor mas a resposta se perdeu: já está feito.
+  if (url.endsWith('/checkin') && code === 'ROUTE_STATUS_NOT_ALLOWED' && response?.details?.checkin_at) return 'already_done';
+  if (response?.retryable === true) return 'retry';
+  // Dependem de outra ação do promotor; depois dela a chamada passa.
+  if (code === 'PENDING_JUSTIFICATIONS' || code === 'CHECKIN_REQUIRED' || response?.error === 'checkin_required') return 'retry';
+  return 'rejected';
+}
+
+const routeIdOf = (url: string) => url.match(/\/promotor\/routes\/([^/]+)\//)?.[1] || null;
+
+/**
+ * A ordem do trabalho precisa ser mantida no servidor: check-in → execução →
+ * checkout da rota → checkout da loja → foto. Devolve a chamada que segura esta.
+ */
+export function findBlockingCall<T extends QueueItem>(call: T, all: T[]): T | undefined {
+  const alive = all.filter((o) => o.id !== call.id && o.accountKey === call.accountKey && !isTerminalCall(o));
+  const earlier = alive.filter((o) => (o.id || 0) < (call.id || 0));
+  const routeId = routeIdOf(call.url);
+
+  // Ponto: na ordem em que foi batido e depois do check-in (pode ser exigido).
+  // Checkout espera o ponto, que pode exigir a visita ainda aberta.
+  if (call.url.endsWith('/api/promotor/punch')) {
+    return earlier.find((o) => o.url.endsWith('/api/promotor/punch') || o.url.endsWith('/checkin'));
+  }
+  if (/\/(checkout|pdv-checkout)$/.test(call.url)) {
+    const punch = earlier.find((o) => o.url.endsWith('/api/promotor/punch'));
+    if (punch) return punch;
+  }
+
+  if (routeId && !call.url.endsWith('/checkin')) {
+    const checkin = earlier.find((o) => o.url.endsWith(`/promotor/routes/${routeId}/checkin`));
+    if (checkin) return checkin;
+  }
+
+  if (call.url.includes('/promotor/executions/')) {
+    return earlier.find((o) => o.url.endsWith('/checkin'));
+  }
+
+  // A foto DEPOIS só sobe depois da foto ANTES da mesma categoria.
+  const after = call.url.match(/(\/promotor\/routes\/[^/]+\/categories\/[^/]+)\/after-photo$/);
+  if (after) return alive.find((o) => o.url.endsWith(`${after[1]}/photo`));
+
+  if (routeId && call.url.endsWith(`/promotor/routes/${routeId}/checkout`)) {
+    return alive.find((o) => o.url.includes(`/promotor/routes/${routeId}/categories/`)) ||
+      earlier.find((o) => o.url.includes('/promotor/executions/'));
+  }
+
+  if (call.url.endsWith('/promotor/pdv-checkout')) {
+    // O servidor recusa de vez se outra marca da mesma loja ainda estiver aberta,
+    // então espera todas as rotas desta loja. Outra loja não segura esta.
+    return earlier.find((o) => /\/(checkin|checkout)$/.test(o.url) && !!routeIdOf(o.url) &&
+      (!o.body?.pdv_id || !call.body?.pdv_id || String(o.body.pdv_id) === String(call.body.pdv_id)));
+  }
+
+  if (call.url.endsWith('/promotor/pdv-checkout/photo')) {
+    return earlier.find((o) => o.url.endsWith('/promotor/pdv-checkout') && o.body?.pdv_id === call.body?.pdv_id);
+  }
+  return undefined;
+}

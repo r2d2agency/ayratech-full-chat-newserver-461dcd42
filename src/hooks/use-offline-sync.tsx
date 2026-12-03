@@ -3,6 +3,24 @@ import { db, type PendingApiCall, type PendingUpload, reopenOfflineDb } from '@/
 import { api, API_URL, getAuthToken } from '@/lib/api';
 
 import { logger } from '@/lib/logger';
+import { MAX_API_ATTEMPTS, classifyFailure, findBlockingCall, isTerminalCall } from '@/lib/offline-queue-rules';
+import { clearActionForCall } from '@/lib/offline-actions';
+import { invalidatePromotorSession, tokenForQueuedItem } from '@/lib/promotor-session';
+
+// navigator.onLine do iOS diz 'online' em Wi-Fi sem internet. Distingue 'sem
+// rede de verdade' (não é culpa da foto) de uma falha daquele envio.
+async function isServerReachable() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+  try {
+    await fetch(`${API_URL}/health`, { cache: 'no-store', mode: 'no-cors', signal: controller.signal });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function getCurrentOfflineAccountKey() {
   if (typeof window === 'undefined') return null;
@@ -46,7 +64,6 @@ async function readResponseError(response: Response) {
 // algum bloqueio de rede específico daquele envio) ficava repetindo o mesmo
 // erro genérico pra sempre, sem nenhum jeito de destravar a fila.
 const MAX_UPLOAD_ATTEMPTS = 6;
-const MAX_API_ATTEMPTS = 6;
 const RETRY_BASE_MS = 5000;
 const RETRY_MAX_MS = 5 * 60 * 1000;
 
@@ -203,6 +220,7 @@ function useOfflineSyncState() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncProgress, setSyncProgress] = useState<{ total: number; done: number; failed: number }>({ total: 0, done: 0, failed: 0 });
   const syncingRef = useRef(false);
+  const rerunRef = useRef(false);
   const [localFileUrls, setLocalFileUrls] = useState<Record<string, string>>({});
   const urlsToRevoke = useRef<Set<string>>(new Set());
 
@@ -245,11 +263,20 @@ function useOfflineSyncState() {
     if (!isOnline) return;
     // Ref-based lock: state (`isSyncing`) fica desatualizado em closures e
     // permite execuções paralelas de sync() que duplicam uploads.
-    if (syncingRef.current) return;
+    if (syncingRef.current) {
+      // Entrou item novo durante o envio: roda de novo ao terminar.
+      rerunRef.current = true;
+      return;
+    }
     syncingRef.current = true;
     setIsSyncing(true);
     const accountKey = getCurrentOfflineAccountKey();
-    const leaseAcquired = await acquireSyncLease(accountKey);
+    const leaseAcquired = await acquireSyncLease(accountKey).catch(async (err: any) => {
+      // iOS fechou o IndexedDB em segundo plano: reabre; a próxima rodada envia.
+      logger.warn('[OfflineSync] IndexedDB indisponível, reabrindo', { error: err?.message });
+      await reopenOfflineDb().catch(() => {});
+      return false;
+    });
     if (!leaseAcquired) {
       syncingRef.current = false;
       setIsSyncing(false);
@@ -284,7 +311,11 @@ function useOfflineSyncState() {
     const totalItems = pendingUploads.length + pendingCalls.length;
     setSyncProgress({ total: totalItems, done: 0, failed: 0 });
 
-    if (totalItems === 0) return;
+    if (totalItems === 0) {
+      // Fila vazia: nenhum estado local pode continuar valendo sobre o servidor.
+      if ((await db.pending_api_calls.count()) === 0) await db.offline_action_states.clear();
+      return;
+    }
 
     // Remove mapeamentos antigos somente quando nenhuma chamada pendente
     // depende deles. Caso contrário, a chamada ficaria presa em local-file://
@@ -308,6 +339,7 @@ function useOfflineSyncState() {
 
     // 1. Process Uploads (concorrência limitada — #5)
     const UPLOAD_CONCURRENCY = 3;
+    let networkDown = false;
     const processOneUpload = async (upload: typeof pendingUploads[number]) => {
       try {
         // Claim atômico: só processa se ainda estiver 'pending'.
@@ -352,7 +384,7 @@ function useOfflineSyncState() {
           await db.pending_uploads.update(upload.id!, { status: 'failed', error: 'Foto pertence a outra conta. Entre com o usuário original para sincronizar.' });
           return;
         }
-        const authToken = upload.token;
+        const authToken = tokenForQueuedItem(upload.token, localStorage.getItem('promotor_token'));
 
         const uploadStartedAt = Date.now();
         // Upload com timeout: o Safari/iOS encerra a conexão silenciosamente
@@ -384,7 +416,7 @@ function useOfflineSyncState() {
 
         if (!response.ok) {
           const errorMessage = await readResponseError(response);
-          throw new Error(`${errorMessage} [upload ${response.status}]`);
+          throw Object.assign(new Error(`${errorMessage} [upload ${response.status}]`), { status: response.status });
         }
 
         const result = await response.json();
@@ -436,6 +468,17 @@ function useOfflineSyncState() {
         await db.pending_uploads.delete(upload.id!);
         setSyncProgress(p => ({ ...p, done: p.done + 1 }));
       } catch (err: any) {
+        // Sem rede ou sessão vencida não é defeito da foto: não gasta tentativa.
+        const noNetwork = typeof err?.status !== 'number' && (err?.name === 'TypeError' || err?.name === 'AbortError')
+          && !(await isServerReachable());
+        if (noNetwork || err?.status === 401) {
+          if (noNetwork) networkDown = true;
+          await db.pending_uploads.update(upload.id!, {
+            status: 'pending',
+            error: noNetwork ? 'Aguardando internet para enviar.' : 'Sessão expirada. Entre novamente para enviar.',
+          });
+          return;
+        }
         const attempts = (upload.attempts || 0) + 1;
         const cappedOut = attempts >= MAX_UPLOAD_ATTEMPTS;
         logger.error('[OfflineSync] Erro no upload', {
@@ -459,14 +502,16 @@ function useOfflineSyncState() {
 
     // Processa em "lotes" do tamanho de UPLOAD_CONCURRENCY
     for (let i = 0; i < pendingUploads.length; i += UPLOAD_CONCURRENCY) {
+      if (networkDown) break;
       const slice = pendingUploads.slice(i, i + UPLOAD_CONCURRENCY);
       await Promise.all(slice.map(processOneUpload));
     }
 
 
     // Refresh pending calls list since we might have updated them
-    const updatedPendingCalls = (await db.pending_api_calls.where('status').equals('pending').toArray())
-      .filter(call => call.accountKey === accountKey);
+    const updatedPendingCalls = networkDown ? [] : (await db.pending_api_calls.where('status').equals('pending').toArray())
+      .filter(call => call.accountKey === accountKey && (!call.retryAt || call.retryAt <= Date.now()))
+      .sort((a, b) => (a.id || 0) - (b.id || 0));
 
     // Load only mappings from the active account to prevent cross-account refs.
     const allMappings = (await db.upload_mappings.toArray())
@@ -475,36 +520,10 @@ function useOfflineSyncState() {
 
     // 2. Process API Calls
     for (const call of updatedPendingCalls) {
+      let sentToken: string | null = null;
       try {
-        // A foto DEPOIS só pode sincronizar depois da foto ANTES da MESMA
-        // categoria. Sem essa barreira, o after-photo chega primeiro, o backend
-        // vê products_unlocked=false e devolve 400 (que a fila não reenvia).
-        const afterMatch = call.url.match(/\/promotor\/routes\/([^/]+)\/categories\/([^/]+)\/after-photo$/);
-        if (afterMatch) {
-          const [, afterRouteId, afterCatId] = afterMatch;
-          const pendingBefore = await db.pending_api_calls
-            .where('status').anyOf('pending', 'processing')
-            .filter(other =>
-              other.id !== call.id &&
-              new RegExp(`/promotor/routes/${afterRouteId}/categories/${afterCatId}/photo$`).test(other.url)
-            )
-            .count();
-          if (pendingBefore > 0) continue;
-        }
-
-        // O checkout da rota só pode ser enviado depois das atualizações de
-        // categoria da mesma rota. Sem essa barreira, o servidor pode receber
-        // o checkout enquanto as fotos ainda estão subindo e rejeitar a rota.
-        const checkoutMatch = call.url.match(/\/promotor\/routes\/([^/]+)\/checkout$/);
-        if (checkoutMatch) {
-          const routeId = checkoutMatch[1];
-          const categoryPrefix = `/api/merch/promotor/routes/${routeId}/categories/`;
-          const pendingCategoryCall = await db.pending_api_calls
-            .where('status').anyOf('pending', 'processing')
-            .filter(other => other.id !== call.id && other.url.startsWith(categoryPrefix))
-            .count();
-          if (pendingCategoryCall > 0) continue;
-        }
+        // Mantém a ordem check-in → execução → checkout (offline-queue-rules).
+        if (findBlockingCall(call, await db.pending_api_calls.toArray())) continue;
         // Reivindicação condicional: outra instância/aba pode ter lido a
         // mesma chamada antes desta. Só a instância que ainda encontrar
         // status=pending pode processá-la.
@@ -549,7 +568,10 @@ function useOfflineSyncState() {
 
         const body = resolveRefs(call.body);
         const resolvedUrl = resolveRefs(call.url);
-        const resolvedHeaders = resolveRefs(call.headers);
+        const resolvedHeaders = resolveRefs(call.headers) || {};
+        const capturedToken = String(resolvedHeaders.Authorization || '').replace(/^Bearer /, '') || null;
+        sentToken = tokenForQueuedItem(capturedToken, localStorage.getItem('promotor_token'));
+        if (sentToken) resolvedHeaders.Authorization = `Bearer ${sentToken}`;
 
         // Final safety check
         const hasLocalRefs = (obj: any): boolean => {
@@ -570,6 +592,8 @@ function useOfflineSyncState() {
         await api(resolvedUrl, {
           method: call.method as any,
           body,
+          // Um 401 de item antigo não pode derrubar a sessão atual.
+          auth: false,
           headers: { ...resolvedHeaders, ...(call.idempotencyKey ? { 'X-Idempotency-Key': call.idempotencyKey } : {}) },
           // silent: o catch logo abaixo já registra a falha com o contexto
           // da fila offline (id, url, erro). Sem isso, toda falha de rede
@@ -581,6 +605,7 @@ function useOfflineSyncState() {
         });
 
         await db.pending_api_calls.delete(call.id!);
+        await clearActionForCall(call);
         if (call.url.includes('/categories/') && call.url.includes('/after-photo')) {
           const routeMatch = call.url.match(/\/promotor\/routes\/([^/]+)\/categories\/([^/]+)\/after-photo/);
           if (routeMatch) {
@@ -599,6 +624,39 @@ function useOfflineSyncState() {
       } catch (err: any) {
         const status = (err as any)?.status;
         const response = (err as any)?.response || {};
+        const kind = classifyFailure(call.url, status, response);
+
+        if (kind === 'network' || kind === 'auth') {
+          // O registro continua na fila, sem gastar tentativa. Para a rodada
+          // aqui para não enviar o checkout antes do check-in.
+          await db.pending_api_calls.update(call.id!, {
+            status: 'pending',
+            error: kind === 'network' ? 'Aguardando internet para enviar.' : 'Sessão expirada. Entre novamente para enviar.',
+          });
+          if (kind === 'auth') invalidatePromotorSession(sentToken);
+          break;
+        }
+        if (kind === 'already_done') {
+          await db.pending_api_calls.delete(call.id!);
+          await clearActionForCall(call);
+          setSyncProgress(p => ({ ...p, done: p.done + 1 }));
+          continue;
+        }
+        if (kind === 'retry') {
+          const attempts = (call.attempts || 0) + 1;
+          await db.pending_api_calls.update(call.id!, {
+            status: 'failed',
+            attempts,
+            retryAt: Date.now() + Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** Math.min(10, attempts - 1)),
+            error: response?.message || err.message,
+          });
+          logger.warn('[OfflineSync] Nova tentativa agendada', { url: call.url, status, attempts });
+          setSyncProgress(p => ({ ...p, failed: p.failed + 1 }));
+          continue;
+        }
+        // Recusa definitiva: a tela volta a mostrar o estado do servidor.
+        if (!call.url.includes('/promotor/pdv-checkout')) await clearActionForCall(call);
+
         const errorCode = response?.error_code || response?.code || (typeof response?.error === 'string' ? null : null);
         const details = response?.details || {};
         const isGeoError =
@@ -745,6 +803,10 @@ function useOfflineSyncState() {
         const terminal = !isPdvCheckout && (
           attempts >= MAX_API_ATTEMPTS || (status >= 400 && status < 500 && status !== 408 && status !== 429)
         );
+        if (terminal && call.url.endsWith('/api/promotor/punch')) {
+          const { toast } = await import('sonner');
+          toast.error('Ponto offline recusado', { description: `${err.message} Procure o RH para ajuste.`, duration: 15000 });
+        }
         logger.error('[OfflineSync] Erro na chamada API', { id: call.id, error: err.message, url: call.url, attempts, terminal });
         await db.pending_api_calls.update(call.id!, {
           status: terminal ? 'failed' : 'failed',
@@ -760,11 +822,17 @@ function useOfflineSyncState() {
       await releaseSyncLease().catch(() => {});
       syncingRef.current = false;
       setIsSyncing(false);
+      if (rerunRef.current) {
+        rerunRef.current = false;
+        setTimeout(() => void syncRef.current?.(), 100);
+      }
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('offline-sync-finished'));
       }
     }
   }, [isOnline]);
+  const syncRef = useRef(sync);
+  syncRef.current = sync;
 
   const queueUpload = useCallback(async (file: File, token: string | null): Promise<string> => {
     const localId = `local_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
@@ -804,8 +872,8 @@ function useOfflineSyncState() {
       // segundo plano). Tentamos reabrir e repetir uma vez antes de falhar.
       if (error?.name === 'DatabaseClosedError' || /Connection to Indexed Database server lost/i.test(error?.message || '')) {
         try {
-          const fresh = reopenOfflineDb();
-          await fresh.pending_uploads.add({
+          await reopenOfflineDb();
+          await db.pending_uploads.add({
             fileData,
             fileName: file.name,
             fileType: file.type,
@@ -815,7 +883,8 @@ function useOfflineSyncState() {
             status: 'pending',
             localId
           });
-          return;
+          if (isOnline) setTimeout(() => sync(), 100);
+          return `local-file://${localId}`;
         } catch (retryErr: any) {
           error = retryErr;
         }
@@ -859,14 +928,21 @@ function useOfflineSyncState() {
   }, [isOnline, sync]);
 
   const queueApiCall = useCallback(async (config: Omit<PendingApiCall, 'status' | 'timestamp'>) => {
-    await db.pending_api_calls.add({
+    const record: PendingApiCall = {
       ...config,
       idempotencyKey: config.idempotencyKey || `offline_${Date.now()}_${Math.random().toString(36).slice(2)}`,
       accountKey: getCurrentOfflineAccountKey(),
       status: 'pending',
       timestamp: Date.now()
-    });
-    
+    };
+    try {
+      await db.pending_api_calls.add(record);
+    } catch (err: any) {
+      logger.warn('[OfflineSync] Falha ao gravar na fila, reabrindo o banco', { error: err?.message });
+      await reopenOfflineDb();
+      await db.pending_api_calls.add(record);
+    }
+
     if (isOnline) {
       setTimeout(() => sync(), 100);
     }
@@ -920,6 +996,13 @@ function useOfflineSyncState() {
       sync();
     }
   }, [isOnline, sync]);
+
+  // iOS congela o app em segundo plano: sincroniza ao voltar para a tela.
+  useEffect(() => {
+    const onVisible = () => { if (document.visibilityState === 'visible') void syncRef.current?.(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, []);
 
   // Retry periódico enquanto houver pendências e o app estiver online.
   // Evita a situação em que o promotor tira fotos, a rede oscila e os itens

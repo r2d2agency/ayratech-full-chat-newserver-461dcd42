@@ -181,6 +181,11 @@ export default function PromotorConfig() {
   };
 
   const doForceUpdate = async () => {
+    // Apagar o app salvo sem internet deixaria o aparelho sem app nenhum.
+    if (!navigator.onLine) {
+      toast({ title: 'Sem internet', description: 'Conecte-se antes de atualizar o app.', variant: 'destructive' });
+      return;
+    }
     setConfirmUpdateOpen(false);
     setUpdating(true);
     try {
@@ -216,6 +221,10 @@ export default function PromotorConfig() {
   };
 
   const doHardReset = async () => {
+    if (!navigator.onLine) {
+      toast({ title: 'Sem internet', description: 'Conecte-se antes de resetar o app.', variant: 'destructive' });
+      return;
+    }
     setHardResetting(true);
     try {
       // 1) Apaga toda a fila offline (IndexedDB Dexie)
@@ -223,6 +232,8 @@ export default function PromotorConfig() {
         db.pending_uploads.clear(),
         db.pending_api_calls.clear(),
         db.upload_mappings.clear(),
+        db.offline_action_states.clear(),
+        db.offline_category_states.clear(),
       ]);
       // 2) Remove qualquer IndexedDB residual do app
       try {

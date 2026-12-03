@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
+import { fetchPromotorRoute } from '@/lib/offline-preload';
 
 // Cache constants for offline access
 const ROUTE_CACHE_TIME = 1000 * 60 * 60 * 24; // 24 hours
@@ -51,7 +52,7 @@ export function usePromotorJustifyRoute() {
 export function usePromotorRouteDetail(id?: string) {
   return useQuery({
     queryKey: ['promotor-route', id],
-    queryFn: () => promotorApi<any>(`/api/merch/promotor/routes/${id}`),
+    queryFn: () => fetchPromotorRoute(id!),
     enabled: !!id,
     staleTime: ROUTE_STALE_TIME,
     gcTime: ROUTE_CACHE_TIME,

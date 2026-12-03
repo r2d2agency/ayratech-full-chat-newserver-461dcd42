@@ -5,6 +5,10 @@ import { PromotorLayout } from "./PromotorLayout";
 import { Card, CardContent } from "@/components/ui/card";
 import { api } from "@/lib/api";
 import { db } from "@/lib/offline-db";
+import { getPosition } from "@/lib/get-position";
+import { persistOfflineAction, recordLocalAction } from "@/lib/offline-actions";
+import { type LocalAction } from "@/lib/offline-overlay";
+import { waitForUploadedPhoto } from "@/lib/uploaded-photo";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,6 +29,7 @@ import {
 } from "@/hooks/use-promotor-routes";
 import { toast } from "sonner";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { isTerminalCall } from "@/lib/offline-queue-rules";
 import {
   MapPin, Camera, Check, AlertTriangle, Archive, Clock,
   CheckCircle2, Circle, Calendar as CalendarIcon, Trash2, Store, Info,
@@ -36,31 +41,6 @@ import { SyncStatusIndicator } from "@/components/promotor/SyncStatusIndicator";
 import { StockCountCard } from "@/components/promotor/StockCountCard";
 import { useRouteStockCount } from "@/hooks/use-stock-count";
 import { routeSlotKey, visitSlotKey, hasCheckinForSlot, evaluateCheckinWindow, currentSaoPauloMinutes } from "@/lib/route-slot";
-
-function currentOfflineAccountKey() {
-  const userId = localStorage.getItem('user_id') || localStorage.getItem('promotor_employee_id') || localStorage.getItem('employee_id');
-  const organizationId = localStorage.getItem('organization_id') || localStorage.getItem('org_id') || '';
-  const authDomain = localStorage.getItem('auth_type') || 'promotor';
-  return userId ? `${authDomain}:${organizationId}:${userId}` : null;
-}
-
-async function persistOfflineAction(action: {
-  type: 'pdv_checkout' | 'route_completed' | 'punch';
-  routeId?: string | null;
-  pdvId?: string | null;
-  slotKey?: string | null;
-  timestamp: string;
-  payload?: any;
-}) {
-  const key = `${action.type}:${action.routeId || ''}:${action.pdvId || ''}:${action.slotKey || ''}`;
-  await db.offline_action_states.put({
-    key,
-    accountKey: currentOfflineAccountKey(),
-    ...action,
-    status: 'pending',
-    updatedAt: Date.now(),
-  });
-}
 
 // ===== Photo capture with Approve/Reject preview =====
 function PhotoApprovalCapture({
@@ -935,7 +915,9 @@ export default function PromotorRota() {
     queryFn: async () => {
       try {
         return await api<any>('/api/promotor/facial-config');
-      } catch (err) {
+      } catch (err: any) {
+        // Queda de rede não pode apagar a exigência de facial já salva.
+        if (typeof err?.status !== 'number') throw err;
         return null;
       }
     },
@@ -971,12 +953,13 @@ export default function PromotorRota() {
   const currentBrand = useMemo(() => routeBrands.find((rb: any) => rb.brand_id === activeBrandId), [routeBrands, activeBrandId]);
 
   useEffect(() => {
-    if (routeError) {
+    // Sem internet a atualização falha, mas a rota salva continua utilizável.
+    if (routeError && !route) {
       logger.error('Erro ao carregar rota', { routeId: id, error: routeError });
       toast.error('Rota não encontrada ou erro ao carregar.');
       navigate('/promotor/home');
     }
-  }, [routeError, id, navigate]);
+  }, [routeError, route, id, navigate]);
 
   useEffect(() => {
     if (route && !isMultiBrand && !activeBrandId) {
@@ -1008,7 +991,7 @@ export default function PromotorRota() {
         return;
       }
     } catch {}
-    qc.removeQueries({ queryKey: ['promotor-route', id] });
+    // Atualiza sem apagar: offline, a rota salva é a única cópia.
     refetch().catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
@@ -1241,18 +1224,31 @@ export default function PromotorRota() {
 
       execs.forEach((exec: any) => {
         if (exec.status !== 'completed' && !exec.has_rupture && !exec.has_damage) {
-          updateExec.mutate({
-            id: exec.id,
-            status: 'completed',
-            checked: true,
-            qty_store: 0,
-            qty_stock: 0,
-          });
+          saveExecution({ id: exec.id, status: 'completed', checked: true, qty_store: 0, qty_stock: 0 });
         }
       });
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [groupedExecs, categoryStatusMap, extraGroupPhotos, persistedExtraPointPhotoKeys, optimisticAfterPhoto, isMultiBrand, routeBrands, route]);
+
+  // Offline a marcação vai para a fila; antes ficava só na memória e sumia
+  // quando o iOS encerrava o app.
+  const saveExecution = ({ id: execId, ...body }: any) => {
+    if (isOnline) {
+      updateExec.mutate({ id: execId, ...body }, { onError: (err: any) => toast.error(err.message) });
+      return;
+    }
+    void queueApiCall({
+      url: `/api/merch/promotor/executions/${execId}`,
+      method: 'PUT',
+      body,
+      headers: { 'Authorization': `Bearer ${localStorage.getItem('promotor_token') || localStorage.getItem('auth_token')}` },
+    });
+    qc.setQueryData(['promotor-route', id], (old: any) => old ? {
+      ...old,
+      executions: (old.executions || []).map((e: any) => e.id === execId ? { ...e, ...body } : e),
+    } : old);
+  };
 
   const handleCheckin = useCallback(async (photoOverride?: string) => {
     const effectivePhotoUrl = photoOverride || checkinPhotoUrl;
@@ -1295,29 +1291,17 @@ export default function PromotorRota() {
 
     // 1) OBTÉM GPS E VALIDA GEODEFENCE ANTES MESMO DE PEDIR FACIAL —
     //    usuário não deve perder tempo com biometria se está longe do PDV/Sede.
-    const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
-      if (!navigator.geolocation) {
-        reject(new Error('GPS não suportado pelo seu navegador.'));
-        return;
-      }
-      navigator.geolocation.getCurrentPosition(resolve, reject, {
-        enableHighAccuracy: true,
-        timeout: 10000,
-        maximumAge: 0,
-      });
-    }).catch(err => {
-      logger.error('[handleCheckin] Erro de GPS no check-in', { err, routeId: id });
-      if (err.code === 1) throw new Error('Permissão de GPS negada. Por favor, autorize o acesso à localização.');
-      if (err.code === 2) throw new Error('Posição indisponível. Verifique se o GPS está ativado.');
-      if (err.code === 3) throw new Error('Tempo limite do GPS esgotado. Tente novamente em um local mais aberto.');
-      // Offline o check-in fica na fila e o servidor valida a geolocalização
-      // quando a chamada for reprocessada. Online, sem GPS não há como
-      // confirmar a presença no PDV: o check-in é recusado aqui.
-      if (navigator.onLine) {
-        throw new Error('Não foi possível obter sua localização. Verifique se o GPS está ativado e tente novamente.');
-      }
-      return null;
-    });
+    let pos: GeolocationPosition;
+    try {
+      pos = await getPosition();
+    } catch (err: any) {
+      // Sem GPS não há como provar a presença (o servidor recusaria depois).
+      // Libera o botão e explica, em vez de travar o check-in em silêncio.
+      (handleCheckin as any)._running = false;
+      logger.error('[handleCheckin] Erro de GPS no check-in', { message: err?.message, routeId: id });
+      toast.error(err.message, { duration: 10000 });
+      return;
+    }
 
     logger.info('[handleCheckin] Localização obtida para check-in', {
       routeId: id,
@@ -1399,6 +1383,19 @@ export default function PromotorRota() {
         photo_url: effectivePhotoUrl || undefined,
         facial_verified: isFacialActiveCheckin || undefined,
       };
+      const queueCheckin = async () => {
+        const at = new Date().toISOString();
+        await queueApiCall({
+          url: `/api/merch/promotor/routes/${id}/checkin`,
+          method: 'POST',
+          body: { ...body, pdv_id: route?.pdv_id, offline_at: at },
+          headers: { 'Authorization': `Bearer ${localStorage.getItem('promotor_token') || localStorage.getItem('auth_token')}` },
+          dependsOnUploadId: effectivePhotoUrl?.startsWith('local-file://') ? effectivePhotoUrl.replace('local-file://', '') : undefined
+        });
+        const action: LocalAction = { type: 'checkin', routeId: id, pdvId: route?.pdv_id, slotKey: routeSlotKey(route), timestamp: at, payload: { photoUrl: effectivePhotoUrl } };
+        await recordLocalAction(qc, action);
+        toast.success('Check-in salvo no aparelho. Será enviado quando houver internet.');
+      };
 
       if (isOnline) {
         // Recusa do servidor NÃO pode cair na fila: a chamada morreria em
@@ -1407,6 +1404,9 @@ export default function PromotorRota() {
         // Só a queda de rede (fetch lançou antes de qualquer resposta) usa
         // a fila offline.
         try {
+          // A foto vai primeiro: o servidor não pode receber um endereço local.
+          const uploadedPhoto = effectivePhotoUrl ? await waitForUploadedPhoto(effectivePhotoUrl) : undefined;
+          if (uploadedPhoto === null) throw new Error('Foto ainda não enviada');
           const token = localStorage.getItem('promotor_token') || localStorage.getItem('auth_token') || '';
           const baseUrl = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
           const url = `${baseUrl}/api/merch/promotor/routes/${id}/checkin`;
@@ -1416,10 +1416,11 @@ export default function PromotorRota() {
               'Content-Type': 'application/json',
               ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
             },
-            body: JSON.stringify(body),
+            body: JSON.stringify({ ...body, photo_url: uploadedPhoto }),
           });
           let result: any = {};
-          try { result = await response.json(); } catch {}
+          // 200 sem JSON não veio da API (portal de Wi-Fi): vai para a fila.
+          try { result = await response.json(); } catch (parseError) { if (response.ok) throw parseError; }
           const errorCode = result?.error_code || result?.error || '';
           const details = result?.details || {};
           const isGeoError =
@@ -1465,6 +1466,7 @@ export default function PromotorRota() {
             logger.warn('[handleCheckin] Check-in bloqueado por geofence', { routeId: id, details });
             toast.error(fullMsg, { duration: 10000 });
             toast.error(hintMsg, { duration: 10000 });
+            (handleCheckin as any)._running = false;
             return;
           }
           if (!response.ok && (errorCode === 'OUTSIDE_TIME_WINDOW' || result?.error === 'outside_time_window')) {
@@ -1520,22 +1522,10 @@ export default function PromotorRota() {
           // sim a chamada vai para a fila. Qualquer resposta do servidor
           // (response.ok ou não) já foi tratada acima e nunca chega aqui.
           logger.warn('[handleCheckin] Chamada síncrona falhou, caindo para queueApiCall', { error: e?.message });
-          await queueApiCall({
-            url: `/api/merch/promotor/routes/${id}/checkin`,
-            method: 'POST',
-            body,
-            headers: { 'Authorization': `Bearer ${localStorage.getItem('promotor_token') || localStorage.getItem('auth_token')}` },
-            dependsOnUploadId: effectivePhotoUrl?.startsWith('local-file://') ? effectivePhotoUrl.replace('local-file://', '') : undefined
-          });
+          await queueCheckin();
         }
       } else {
-        await queueApiCall({
-          url: `/api/merch/promotor/routes/${id}/checkin`,
-          method: 'POST',
-          body,
-          headers: { 'Authorization': `Bearer ${localStorage.getItem('promotor_token') || localStorage.getItem('auth_token')}` },
-          dependsOnUploadId: effectivePhotoUrl?.startsWith('local-file://') ? effectivePhotoUrl.replace('local-file://', '') : undefined
-        });
+        await queueCheckin();
       }
       // Removed toast per user request
 
@@ -1616,14 +1606,19 @@ export default function PromotorRota() {
     // Recusa por check-in ausente: a tela precisa oferecer o botão de refazer.
     let needsCheckinRecovery = false;
 
-    const queueCheckout = () => queueApiCall({
+    let savedOffline = false;
+    const queueCheckout = () => { savedOffline = true; return queueApiCall({
       url: `/api/merch/promotor/routes/${id}/checkout`,
       method: 'POST',
-      body: { notes: actionForm.notes },
+      body: { notes: actionForm.notes, pdv_id: route?.pdv_id, offline_at: new Date().toISOString() },
       headers: { 'Authorization': `Bearer ${localStorage.getItem('promotor_token') || localStorage.getItem('auth_token')}` }
-    });
+    }); };
 
-    if (isOnline) {
+    // Com check-in ou fotos desta rota ainda na fila, o checkout entra atrás.
+    const hasQueued = (await db.pending_api_calls.toArray())
+      .some(c => !isTerminalCall(c) && (c.url.includes(`/promotor/routes/${id}/`) || c.url.includes('/promotor/executions/')));
+
+    if (isOnline && !hasQueued) {
       try {
         const token = localStorage.getItem('promotor_token') || localStorage.getItem('auth_token') || '';
         const baseUrl = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
@@ -1636,7 +1631,8 @@ export default function PromotorRota() {
           body: JSON.stringify({ notes: actionForm.notes }),
         });
         let result: any = {};
-        try { result = await response.json(); } catch {}
+        // 200 sem JSON não veio da API (portal de Wi-Fi): vai para a fila.
+          try { result = await response.json(); } catch (parseError) { if (response.ok) throw parseError; }
         if (!response.ok) {
           // A chamada direta não passa pela fila: se o servidor recusou, o
           // checkout NÃO aconteceu (ex.: contagem de estoque pendente) e o
@@ -1694,7 +1690,7 @@ export default function PromotorRota() {
     // Marcar checkout_at aqui fazia a rota sumir como "aguardando checkout"
     // e fechava a visita sem a foto de checkout.
     const nowIso = new Date().toISOString();
-    if (!isOnline) {
+    if (savedOffline) {
       await persistOfflineAction({
         type: 'route_completed',
         routeId: id,
@@ -1757,9 +1753,8 @@ export default function PromotorRota() {
     }
     setFaceVerifyAction(null);
     try {
-      const pos = await new Promise<GeolocationPosition>((resolve, reject) =>
-        navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 10000 })
-      ).catch(() => null);
+      const pos = await getPosition().catch(() => null);
+      const checkoutAt = new Date().toISOString();
 
       // A foto do checkout normalmente ainda é uma referência local (o
       // upload real ainda não terminou) neste momento — antes, o checkout
@@ -1776,7 +1771,7 @@ export default function PromotorRota() {
       // PDV, cada horário fecha a sua própria visita.
       const slotKey = routeSlotKey(route);
 
-      queueApiCall({
+      await queueApiCall({
         url: '/api/merch/promotor/pdv-checkout',
         method: 'POST',
         body: {
@@ -1787,15 +1782,16 @@ export default function PromotorRota() {
           longitude: pos?.coords.longitude,
           photo_url: hasPendingPhoto ? undefined : (pdvCheckoutPhoto || undefined),
           notes: actionForm.pdv_notes,
+          offline_at: checkoutAt,
         },
         headers: authHeaders,
       });
 
       if (hasPendingPhoto) {
-        queueApiCall({
+        await queueApiCall({
           url: '/api/merch/promotor/pdv-checkout/photo',
           method: 'POST',
-          body: { pdv_id: route.pdv_id, slot_time: slotKey, photo_url: pdvCheckoutPhoto },
+          body: { pdv_id: route.pdv_id, slot_time: slotKey, photo_url: pdvCheckoutPhoto, offline_at: checkoutAt },
           headers: authHeaders,
           dependsOnUploadId: pdvCheckoutPhoto!.replace('local-file://', ''),
         });
@@ -1812,8 +1808,7 @@ export default function PromotorRota() {
         );
         return { ...old, pdv_visits: pdvVisits };
       });
-      if (!isOnline) {
-        await persistOfflineAction({
+      await persistOfflineAction({
           type: 'pdv_checkout',
           routeId: route.id,
           pdvId: route.pdv_id,
@@ -1821,6 +1816,7 @@ export default function PromotorRota() {
           timestamp: nowIso,
           payload: { photoUrl: pdvCheckoutPhoto || null },
         }).catch((e) => logger.warn('[handlePdvCheckout] Falha ao persistir checkout offline', { error: e?.message }));
+      if (!isOnline) {
         toast.success('Checkout registrado offline. Aguardando sinal para sincronizar.', { duration: 6000 });
       }
 
@@ -2226,15 +2222,12 @@ export default function PromotorRota() {
                                   <div className="flex items-center gap-3">
                                     <div className="flex-shrink-0 cursor-pointer" onClick={() => {
                                       if (canQuickCheck) {
-                                        updateExec.mutate({
+                                        saveExecution({
                                           id: exec.id,
                                           status: exec.status === 'completed' ? 'pending' : 'completed',
                                           checked: exec.status !== 'completed',
                                           qty_store: 0,
                                           qty_stock: 0
-                                        }, {
-                                          onSuccess: () => { /* toast removed */ },
-                                          onError: (err: any) => toast.error(err.message)
                                         });
                                       } else {
                                         handleOpenProduct(exec);

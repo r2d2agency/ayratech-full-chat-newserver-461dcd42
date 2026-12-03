@@ -1,6 +1,11 @@
 import { createRoot } from "react-dom/client";
 import App from "./App.tsx";
+import "leaflet.markercluster/dist/MarkerCluster.css";
+import "leaflet.markercluster/dist/MarkerCluster.Default.css";
 import "./index.css";
+import { queryClient } from "./lib/query-client";
+import { restoreOfflineCache, startOfflineCache } from "./lib/offline-cache";
+import { setupNative } from "./lib/native";
 
 const PWA_RECOVERY_KEY = "pwa-bad-precache-recovered";
 
@@ -70,7 +75,17 @@ window.addEventListener('error', (event) => {
   }
 });
 
-createRoot(document.getElementById("root")!).render(<App />);
+const bootstrap = async () => {
+  await setupNative().catch(() => {});
+  if (localStorage.getItem("promotor_token")) {
+    // Pede ao sistema para não descartar fotos e check-ins ainda não enviados.
+    void navigator.storage?.persist?.().catch(() => false);
+    await restoreOfflineCache(queryClient);
+  }
+  startOfflineCache(queryClient);
+  createRoot(document.getElementById("root")!).render(<App />);
+};
+void bootstrap();
 
 // Splash screen logic
 const splash = document.getElementById('splash');
@@ -86,6 +101,9 @@ const removeSplash = () => {
 
 if (splashVideo) {
   splashVideo.addEventListener('ended', removeSplash);
+  // Sem internet o vídeo não carrega: não prender o promotor na tela preta.
+  splashVideo.querySelector('source')?.addEventListener('error', removeSplash);
+  if (!navigator.onLine) removeSplash();
   // Fallback: se o vídeo não reproduzir (ex: política de autoplay)
   setTimeout(removeSplash, 7000);
 } else {

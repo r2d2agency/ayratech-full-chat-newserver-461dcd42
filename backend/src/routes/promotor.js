@@ -14,6 +14,7 @@ import { parseWorkSchedule, resolveDaySchedule, normalizeDow } from '../lib/work
 import { DEFAULT_ENTRY, DEFAULT_EXIT, formatHHMM } from '../lib/time-calc.js';
 import { routeSlotKey, describeRouteWindow, computeRouteWindow, instantToSaoPauloMinutes, normalizeTimeToHHMM, NO_SLOT } from '../lib/route-time-window.js';
 import { readCheckinWindowConfig } from '../lib/checkin-window-config.js';
+import { resolveOfflineInstant } from '../lib/offline-instant.js';
 
 const hhmmOf = (minutes) => (minutes == null ? null : formatHHMM(minutes));
 
@@ -798,6 +799,27 @@ router.post('/punch', authenticatePromotor, async (req, res) => {
     };
     const { punch_type, latitude, longitude, accuracy_meters, pdv_id, is_offline, offline_local_time, justification, local_id, facial_verified } = req.body;
 
+    // Ponto batido sem internet: jornada, intervalo e registro usam a hora da
+    // batida, não a da sincronização. Hora inválida é recusada (nunca trocada
+    // pela atual), porque gravaria uma jornada falsa no cartão.
+    const offlineAt = is_offline && offline_local_time ? resolveOfflineInstant(offline_local_time) : null;
+    if (is_offline && offline_local_time && !offlineAt) {
+      return res.status(422).json({
+        error: 'Ponto offline com data inválida ou com mais de 7 dias. Solicite o ajuste ao RH.',
+        code: 'OFFLINE_PUNCH_INVALID_TIME',
+      });
+    }
+    if (offlineAt) {
+      // Reenvio da mesma batida (a resposta anterior se perdeu na rede).
+      const same = await query(
+        `SELECT * FROM time_punches WHERE employee_id = $1 AND punch_type = $2
+           AND punched_at BETWEEN $3::timestamptz - INTERVAL '2 minutes' AND $3::timestamptz + INTERVAL '2 minutes'
+         LIMIT 1`,
+        [req.employeeId, punch_type, offlineAt]
+      );
+      if (same.rows.length) return res.json({ ...same.rows[0], duplicate: true });
+    }
+
     // ===== WORK SCHEDULE VALIDATION =====
     const empRes = await query(`
       SELECT e.employment_type, e.work_schedule, e.face_descriptor,
@@ -817,10 +839,11 @@ router.post('/punch', authenticatePromotor, async (req, res) => {
     // We strictly use NOW() in DB to avoid any drift from app-server JS time
     const timeInfoRes = await query(`
       SELECT 
-        (NOW() AT TIME ZONE 'America/Sao_Paulo')::date as today,
-        (EXTRACT(HOUR FROM (NOW() AT TIME ZONE 'America/Sao_Paulo')) * 60 + EXTRACT(MINUTE FROM (NOW() AT TIME ZONE 'America/Sao_Paulo'))) as current_minutes,
-        TO_CHAR(NOW() AT TIME ZONE 'America/Sao_Paulo', 'HH24:MI') as current_time_str
-    `);
+        (t.at AT TIME ZONE 'America/Sao_Paulo')::date as today,
+        (EXTRACT(HOUR FROM (t.at AT TIME ZONE 'America/Sao_Paulo')) * 60 + EXTRACT(MINUTE FROM (t.at AT TIME ZONE 'America/Sao_Paulo'))) as current_minutes,
+        TO_CHAR(t.at AT TIME ZONE 'America/Sao_Paulo', 'HH24:MI') as current_time_str
+      FROM (SELECT COALESCE($1::timestamptz, NOW()) AS at) t
+    `, [offlineAt]);
     
     // `today` chega como DATE do Postgres. O driver converte para Date na
     // meia-noite local e `toISOString()` converte para UTC — em servidor UTC
@@ -836,7 +859,7 @@ router.post('/punch', authenticatePromotor, async (req, res) => {
     const currentTimeStr = timeInfoRes.rows[0].current_time_str;
 
     // Use a date object for is_offline fallback if provided, but standard punch uses DB time
-    const now = is_offline && offline_local_time ? new Date(offline_local_time) : new Date();
+    const now = offlineAt || new Date();
 
     // ===== PERMISSÕES DE AÇÕES (Novas flags do perfil do colaborador)
     // 1. Verificar rota ativa (se punch_without_active_route = false, precisa ter rota hoje)
@@ -903,7 +926,7 @@ router.post('/punch', authenticatePromotor, async (req, res) => {
       } else {
         // Escala recorrente atual (work_schedules/employee_schedules).
         // A vigência e os dias da escala são respeitados antes do fallback global.
-        const dowRes = await query("SELECT EXTRACT(DOW FROM (NOW() AT TIME ZONE 'America/Sao_Paulo'))::int as dow");
+        const dowRes = await query("SELECT EXTRACT(DOW FROM ($1::date))::int as dow", [today]);
         const dayOfWeek = Number(dowRes.rows[0]?.dow ?? 0);
         const recurring = await query(
           `SELECT ws.entry_time, ws.exit_time, ws.workdays
@@ -1062,10 +1085,10 @@ router.post('/punch', authenticatePromotor, async (req, res) => {
         if (minimumBreak > 0) {
           const lastBreak = await query(`
             SELECT punched_at,
-                   FLOOR(EXTRACT(EPOCH FROM (NOW() - punched_at)) / 60) AS elapsed_minutes
+                   FLOOR(EXTRACT(EPOCH FROM (COALESCE($3::timestamptz, NOW()) - punched_at)) / 60) AS elapsed_minutes
             FROM time_punches
             WHERE employee_id = $1 AND (punched_at AT TIME ZONE 'America/Sao_Paulo')::date = $2 AND punch_type = 'saida_intervalo'
-            ORDER BY punched_at DESC LIMIT 1`, [req.employeeId, today]);
+            ORDER BY punched_at DESC LIMIT 1`, [req.employeeId, today, offlineAt]);
           const breakOut = lastBreak.rows[0];
           if (breakOut) {
             const elapsed = Math.max(0, Number(breakOut.elapsed_minutes) || 0);
@@ -1304,7 +1327,7 @@ router.post('/punch', authenticatePromotor, async (req, res) => {
     const nowBr = nowBrResult.rows[0].now_br;
 
     // Use Brazil/Sao Paulo timezone for "now"
-    const punchedAt = is_offline && offline_local_time ? new Date(offline_local_time) : nowBr;
+    const punchedAt = offlineAt || nowBr;
 
     // Idempotency: if local_id provided and already synced, return existing
     if (local_id) {
@@ -1337,7 +1360,7 @@ router.post('/punch', authenticatePromotor, async (req, res) => {
       try {
         await query(
           `INSERT INTO time_alerts (organization_id, employee_id, alert_type, alert_date, description) VALUES ($1,$2,'fora_pdv',$3,$4)`,
-          [req.organizationId, req.employeeId, new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date()), `Ponto registrado ${Math.round(distance)}m do PDV (${geo_status})`]
+          [req.organizationId, req.employeeId, new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(offlineAt || new Date()), `Ponto registrado ${Math.round(distance)}m do PDV (${geo_status})`]
         );
       } catch (e) {}
     }

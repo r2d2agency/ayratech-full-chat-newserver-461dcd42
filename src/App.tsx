@@ -5,7 +5,10 @@ import { useAuth } from "@/contexts/AuthContext";
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { queryClient } from "@/lib/query-client";
+import { getPromotorSessionPath } from "@/lib/promotor-session";
+import { isNativeApp } from "@/lib/native";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { useBranding } from "@/hooks/use-branding";
@@ -183,17 +186,6 @@ import PromoterAppScanner from "./pages/promoter-app/PromoterAppScanner";
 import PromoterAppVisit from "./pages/promoter-app/PromoterAppVisit";
 import PromoterAppHistory from "./pages/promoter-app/PromoterAppHistory";
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: (failureCount, error: any) => {
-        if (error?.status === 401) return false;
-        return failureCount < 1;
-      },
-    },
-  },
-});
-
 // Component to handle favicon update
 function FaviconUpdater() {
   const { branding } = useBranding();
@@ -227,12 +219,21 @@ function SmartRedirect() {
   const isSupermarketDomain = hostname.startsWith('supermercado.') || isAccessDomain;
   const isAccessPromotorDomain = hostname.startsWith('parceiro.') || hostname.startsWith('acesso-promotor.');
   
+  // App iOS: é só o app do promotor.
+  if (isNativeApp()) return <Navigate to="/promotor/login" replace />;
+
   // Subdomain specific redirects
   if (isPromotorDomain) return <Navigate to="/promotor/login" replace />;
   if (isSupervisorDomain) return <Navigate to="/supervisor/login" replace />;
   if (isAccessPromotorDomain) return <Navigate to="/acesso/promotor/login" replace />;
   if (isSupermarketDomain) return <Navigate to="/acesso-supermercado" replace />;
   
+  // Ícone na tela inicial abre em "/": volta direto para a sessão do promotor.
+  if (isPWA && !localStorage.getItem('auth_token')) {
+    const promotorPath = getPromotorSessionPath();
+    if (promotorPath) return <Navigate to={promotorPath} replace />;
+  }
+
   if (isLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center">

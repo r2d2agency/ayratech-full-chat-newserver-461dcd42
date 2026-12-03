@@ -5,6 +5,9 @@ import { Home, FileText, Clock, Upload, Settings, LogOut, Bell, X, Users, Refres
 import { useOfflineSync, OfflineSyncProvider } from "@/hooks/use-offline-sync";
 import { useLiveQuery } from "dexie-react-hooks";
 import { db } from "@/lib/offline-db";
+import { useQueryClient } from "@tanstack/react-query";
+import { clearOfflineCache } from "@/lib/offline-cache";
+import { PROMOTOR_AUTH_INVALID_EVENT, isPromotorTokenExpired } from "@/lib/promotor-session";
 import { cn } from "@/lib/utils";
 import { usePromotorNotifications, usePromotorMarkRead, useLocationTracking } from "@/hooks/use-promotor";
 import { Badge } from "@/components/ui/badge";
@@ -53,6 +56,7 @@ function PromotorLayoutInner({ children }: PromotorLayoutProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const { branding } = useBranding();
+  const qc = useQueryClient();
   const [showNotifications, setShowNotifications] = useState(false);
   const { isOnline, isSyncing, sync } = useOfflineSync();
   
@@ -87,7 +91,20 @@ function PromotorLayoutInner({ children }: PromotorLayoutProps) {
     }
   }, [location, navigate]);
 
+  // Sessão vencida/recusada: pede login. A fila offline continua no aparelho e
+  // é enviada assim que o mesmo colaborador entrar de novo.
+  useEffect(() => {
+    const goToLogin = () => navigate('/promotor/login', { replace: true });
+    const token = localStorage.getItem('promotor_token');
+    if (token && isOnline && isPromotorTokenExpired(token)) goToLogin();
+    window.addEventListener(PROMOTOR_AUTH_INVALID_EVENT, goToLogin);
+    return () => window.removeEventListener(PROMOTOR_AUTH_INVALID_EVENT, goToLogin);
+  }, [isOnline, navigate]);
+
   const handleLogout = () => {
+    if (!isOnline && !window.confirm('Você está sem internet. Se sair agora, só poderá entrar de novo com conexão. Sair mesmo assim?')) return;
+    if (totalPending > 0 && !window.confirm(`Há ${totalPending} item(ns) ainda não enviados. Eles só serão enviados quando VOCÊ entrar de novo neste aparelho. Sair mesmo assim?`)) return;
+    void clearOfflineCache(qc);
     localStorage.removeItem('promotor_token');
     localStorage.removeItem('promotor_employee');
     localStorage.removeItem('supervisor_token');

@@ -1,5 +1,8 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Navigate, useNavigate } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
+import { decodePromotorToken, getPromotorSessionPath } from "@/lib/promotor-session";
+import { clearOfflineCache } from "@/lib/offline-cache";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -15,9 +18,16 @@ export default function PromotorLogin() {
   const { toast } = useToast();
   const navigate = useNavigate();
   const { branding } = useBranding() as any;
+  const qc = useQueryClient();
+  // Avaliado uma vez, ao abrir: sessão salva não pede senha de novo.
+  const [sessionPath] = useState(() => getPromotorSessionPath());
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!navigator.onLine) {
+      toast({ title: 'Sem internet', description: 'O primeiro acesso precisa de conexão. Depois de entrar, o app funciona offline.', variant: 'destructive' });
+      return;
+    }
     setLoading(true);
     try {
       const apiUrl = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
@@ -28,6 +38,10 @@ export default function PromotorLogin() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Erro no login');
+
+      // Outro colaborador no mesmo aparelho não pode ver os dados do anterior.
+      const previous = JSON.parse(localStorage.getItem('promotor_employee') || '{}')?.id;
+      if (previous !== decodePromotorToken(data.token)?.employeeId) await clearOfflineCache(qc);
 
       localStorage.setItem('promotor_token', data.token);
       localStorage.setItem('promotor_employee', JSON.stringify(data.employee));
@@ -46,6 +60,8 @@ export default function PromotorLogin() {
       setLoading(false);
     }
   };
+
+  if (sessionPath) return <Navigate to={sessionPath} replace />;
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-primary/10 via-background to-accent/10 flex items-center justify-center p-4">

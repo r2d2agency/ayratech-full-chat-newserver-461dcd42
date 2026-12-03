@@ -1,0 +1,80 @@
+// Aplica sobre os dados do servidor (ou do cache) o que o promotor já fez no
+// aparelho e ainda não sincronizou. Funções puras.
+import { routeSlotKey, visitSlotKey } from './route-slot.ts';
+
+export interface LocalAction {
+  type: 'checkin' | 'pdv_checkout' | 'route_completed' | 'punch';
+  routeId?: string | null;
+  pdvId?: string | null;
+  slotKey?: string | null;
+  timestamp: string;
+  payload?: any;
+}
+
+export function applyActionsToRoute(route: any, actions: LocalAction[]): any {
+  if (!route) return route;
+  let next = route;
+  for (const a of actions) {
+    if (String(a.routeId) !== String(route.id)) continue;
+    if (a.type === 'checkin' && !next.checkin_at && next.status !== 'completed') {
+      next = { ...next, status: 'in_progress', checkin_at: a.timestamp, checkin_photo_url: next.checkin_photo_url || a.payload?.photoUrl || null };
+    }
+  }
+  for (const a of actions) {
+    if (a.type === 'route_completed' && String(a.routeId) === String(route.id)) {
+      next = { ...next, status: 'completed', completed_at: next.completed_at || a.timestamp, progress_pct: 100 };
+    }
+  }
+  return next;
+}
+
+export function applyActionsToHome(home: any, actions: LocalAction[]): any {
+  if (!home || !actions.length) return home;
+  const routes = (home.today_routes || []).map((r: any) => applyActionsToRoute(r, actions));
+  const visits = [...(home.pdv_visits || [])];
+  const find = (a: LocalAction) => visits.findIndex((v: any) =>
+    String(v.pdv_id) === String(a.pdvId) && visitSlotKey(v) === String(a.slotKey || '00:00').slice(0, 5));
+  for (const a of actions) {
+    // Só entram visitas das rotas que estão na tela (as de hoje).
+    if (a.type !== 'checkin' || !routes.some((r: any) => String(r.id) === String(a.routeId))) continue;
+    const i = find(a);
+    if (i >= 0) visits[i] = { ...visits[i], checkin_at: visits[i].checkin_at || a.timestamp };
+    else visits.push({ id: `local-${a.routeId}`, pdv_id: a.pdvId, slot_time: a.slotKey, slot_key: a.slotKey, checkin_at: a.timestamp, checkout_at: null, status: 'active' });
+  }
+  for (const a of actions) {
+    if (a.type !== 'pdv_checkout') continue;
+    const i = find(a);
+    if (i >= 0) visits[i] = { ...visits[i], checkout_at: visits[i].checkout_at || a.timestamp, status: 'completed' };
+  }
+  const punches = [...(home.today_punches || [])];
+  const today = saoPauloDate();
+  for (const a of actions) {
+    if (a.type !== 'punch' || saoPauloDate(new Date(a.timestamp)) !== today) continue;
+    if (punches.some((p: any) => p.id === a.slotKey)) continue;
+    punches.push({ id: a.slotKey, punch_type: a.payload?.punch_type, punched_at: a.timestamp, is_offline: true, sync_status: 'pending' });
+  }
+  return { ...home, today_routes: routes, pdv_visits: visits, today_punches: punches, ...summarize(routes) };
+}
+
+function summarize(routes: any[]) {
+  const pending = routes.filter((r) => ['scheduled', 'confirmed'].includes(r.status));
+  return {
+    active_route: routes.find((r) => r.status === 'in_progress') || null,
+    next_route: pending[0] || null,
+    completed_routes_count: routes.filter((r) => r.status === 'completed').length,
+    pending_routes_count: pending.length,
+    has_routes_today: routes.length > 0,
+  };
+}
+
+export const saoPauloDate = (date: Date | number = new Date()) =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
+
+/** Home salva ontem, aberta hoje sem internet: troca pelas rotas de hoje já baixadas. */
+export function rollHomeToDate(home: any, today: string, cachedRoutes: any[]): any {
+  if (!home) return home;
+  const routes = cachedRoutes
+    .filter((r) => r?.id && String(r.visit_date || '').slice(0, 10) === today)
+    .sort((a, b) => routeSlotKey(a).localeCompare(routeSlotKey(b)));
+  return { ...home, today_routes: routes, pdv_visits: [], today_punches: [], daily_assignment: null, ...summarize(routes) };
+}

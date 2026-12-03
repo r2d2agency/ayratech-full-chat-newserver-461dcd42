@@ -21,6 +21,7 @@ export interface PendingUpload {
   // sem nunca dar nenhum sinal claro de que algo está permanentemente
   // quebrado — só o mesmo erro genérico de rede se repetindo.
   attempts?: number;
+  retryAt?: number;
   // This is used to map the local temporary ID to the final server URL
   localId: string;
   /** @deprecated Registros antigos (antes da migração para fileData) guardavam um Blob aqui. Mantido só para leitura retrocompatível. */
@@ -67,7 +68,7 @@ export interface OfflineCategoryState {
 export interface OfflineActionState {
   key: string;
   accountKey: string | null;
-  type: 'pdv_checkout' | 'route_completed' | 'punch';
+  type: 'checkin' | 'pdv_checkout' | 'route_completed' | 'punch';
   routeId?: string | null;
   pdvId?: string | null;
   slotKey?: string | null;
@@ -120,11 +121,10 @@ export class OfflineDatabase extends Dexie {
 
 export const db = new OfflineDatabase();
 
-// Reabre o IndexedDB quando a conexão é perdida (comum no iOS Safari sob
-// pressão de memória / app em segundo plano). O Dexie guarda a conexão aberta;
-// se o SO a fechar, chamadas subsequentes falham com DatabaseClosedError.
-// Recriar a instância força uma nova abertura.
-export function reopenOfflineDb(): OfflineDatabase {
-  try { db.close(); } catch { /* ignore */ }
-  return new OfflineDatabase();
+// Reabre o IndexedDB quando a conexão é perdida (comum no iOS sob pressão de
+// memória / app em segundo plano). Reabre a MESMA instância: criar outra
+// deixava o `db` compartilhado fechado e a fila parada até reiniciar o app.
+export async function reopenOfflineDb(): Promise<void> {
+  try { db.close({ disableAutoOpen: false }); } catch { /* ignore */ }
+  await db.open();
 }

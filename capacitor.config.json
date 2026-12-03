@@ -1,0 +1,6 @@
+{
+  "appId": "br.com.ayratech.promotor",
+  "appName": "Promotor Ayratech",
+  "webDir": "dist",
+  "ios": { "contentInset": "never" }
+}

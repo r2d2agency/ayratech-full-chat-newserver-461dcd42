@@ -60,13 +60,17 @@ export async function idempotency(req, res, next) {
     if (record.request_fingerprint !== requestFingerprint) {
       return res.status(409).json({ error: 'A chave de idempotência foi reutilizada com dados diferentes' });
     }
-    if (record.status === 'completed' && record.response_status) {
+    // Só sucesso é repetido. Um erro gravado prenderia a fila offline no mesmo
+    // 4xx/5xx mesmo depois de a causa ter sido resolvida.
+    if (record.status === 'completed' && record.response_status && record.response_status < 400) {
       if (record.response_headers && typeof record.response_headers === 'object') {
         for (const [header, value] of Object.entries(record.response_headers)) res.setHeader(header, value);
       }
       return res.status(record.response_status).json(record.response_body);
     }
-    if (record.status === 'in_progress') {
+    // Sem conclusão em 5 min o processo morreu no meio: deixa tentar de novo.
+    const abandoned = Date.now() - new Date(record.updated_at).getTime() > 5 * 60 * 1000;
+    if (record.status === 'in_progress' && !abandoned) {
       return res.status(409).json({ error: 'Esta operação já está sendo processada', retryable: true });
     }
   } else {
@@ -83,7 +87,7 @@ export async function idempotency(req, res, next) {
   const originalSend = res.send.bind(res);
   let completed = false;
   const persist = async (statusCode, body) => {
-    if (completed) return;
+    if (completed || statusCode >= 400) return;
     completed = true;
     const safeBody = body === undefined ? null : body;
     await query(

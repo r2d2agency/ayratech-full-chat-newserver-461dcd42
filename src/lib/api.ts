@@ -1,3 +1,5 @@
+import { Capacitor } from '@capacitor/core';
+
 const ENV_API_URL = (import.meta.env.VITE_API_URL || 'https://api2.ayratech.app').replace(/\/$/, '');
 const isBrowser = typeof window !== 'undefined';
 const isLocalhost = isBrowser && ['localhost', '127.0.0.1'].includes(window.location.hostname);
@@ -9,7 +11,8 @@ const normalizeEndpoint = (endpoint: string) => {
 
 const getBaseCandidates = (endpoint: string) => {
   const sameOriginBase = '';
-  const supportsSameOrigin = endpoint.startsWith('/api/') || endpoint.startsWith('/uploads/');
+  // No app iOS a "mesma origem" é o próprio pacote e responderia HTML.
+  const supportsSameOrigin = !Capacitor.isNativePlatform() && (endpoint.startsWith('/api/') || endpoint.startsWith('/uploads/'));
   const ordered = ENV_API_URL
     ? [ENV_API_URL, supportsSameOrigin ? sameOriginBase : undefined]
     : [sameOriginBase];
@@ -19,6 +22,10 @@ const getBaseCandidates = (endpoint: string) => {
 
 const buildUrl = (base: string, endpoint: string) =>
   base ? `${base}${endpoint}` : endpoint;
+
+const isPromotorEndpoint = (endpoint: string) =>
+  endpoint.startsWith('/api/promotor') || endpoint.includes('/merch/promotor/') ||
+  endpoint.startsWith('/api/stock-count/') || endpoint.startsWith('/api/merch/punch-on-checkin-config');
 
 export const API_URL = ENV_API_URL;
 export const AUTH_INVALID_EVENT = 'app-auth-invalid';
@@ -380,6 +387,12 @@ export const api = async <T>(endpoint: string, options: ApiOptions = {}): Promis
           requestError.response = data;
           requestError.url = url;
           throw requestError;
+        }
+
+        // Wi-Fi com portal ou site fora do proxy respondem HTML com status 200.
+        // Não é a API: contar como sucesso apagaria da fila um check-in não enviado.
+        if (isPromotorEndpoint(normalizedEndpoint) && /^s*<(!doctype|html)/i.test(rawText)) {
+          throw new Error('Sem conexão com o servidor');
         }
 
         return data as T;

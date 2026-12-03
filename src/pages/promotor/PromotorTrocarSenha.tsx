@@ -21,6 +21,10 @@ export default function PromotorTrocarSenha() {
     if (newPwd !== confirmPwd) { toast({ title: 'Senhas não conferem', variant: 'destructive' }); return; }
     try {
       await changePassword.mutateAsync({ new_password: newPwd });
+      try {
+        const employee = JSON.parse(localStorage.getItem('promotor_employee') || '{}');
+        localStorage.setItem('promotor_employee', JSON.stringify({ ...employee, force_password_change: false }));
+      } catch { /* perfil ilegível: será regravado no próximo login */ }
       toast({ title: 'Senha alterada com sucesso!' });
       navigate('/promotor/home');
     } catch (err: any) {

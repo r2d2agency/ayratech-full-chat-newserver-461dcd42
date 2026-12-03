@@ -2,6 +2,7 @@ import express from 'express';
 import { query } from '../db.js';
 import { authenticate } from '../middleware/auth.js';
 import { idempotency } from '../middleware/idempotency.js';
+import { resolveOfflineInstant, saoPauloDateStr } from '../lib/offline-instant.js';
 import { logInfo, logError, logWarn } from '../logger.js';
 import { sendStockCountSummaryForRoute } from './stock-count.js';
 import { validatePdvLocation, ensurePdvGeofenceColumn } from '../lib/geofence.js';
@@ -4093,6 +4094,8 @@ router.post('/promotor/routes/:id/justify', promotorAuth, async (req, res) => {
 router.post('/promotor/routes/:id/checkin', promotorAuth, async (req, res) => {
   try {
     const { latitude, longitude, device, photo_url, all_routes_at_pdv } = req.body;
+    // Check-in feito sem internet: vale a hora em que o promotor registrou.
+    const offlineAt = resolveOfflineInstant(req.body.offline_at);
     // Geofence validation (polygon-first, radius fallback)
     //
     // A regra é fail-closed: se o PDV tem área cadastrada, o check-in só passa
@@ -4229,8 +4232,7 @@ router.post('/promotor/routes/:id/checkin', promotorAuth, async (req, res) => {
         },
       });
     }
-    const nowBR = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Sao_Paulo' }));
-    const todayStr = `${nowBR.getFullYear()}-${String(nowBR.getMonth()+1).padStart(2,'0')}-${String(nowBR.getDate()).padStart(2,'0')}`;
+    const todayStr = saoPauloDateStr(offlineAt || new Date());
 
     // Janela de horário: o check-in só abre a partir do horário da rota (com
     // tolerância). Atraso é apenas aviso — bloquear atraso quebraria a fila
@@ -4240,7 +4242,7 @@ router.post('/promotor/routes/:id/checkin', promotorAuth, async (req, res) => {
     // com a opção desligada, o check-in é liberado em qualquer horário.
     const slotKey = routeSlotKey(route.rows[0]);
     const windowConfig = await readCheckinWindowConfig(route.rows[0].organization_id);
-    const timeEval = evaluateCheckinTime(route.rows[0], instantToSaoPauloMinutes(), {
+    const timeEval = evaluateCheckinTime(route.rows[0], instantToSaoPauloMinutes(offlineAt || new Date()), {
       toleranceMin: windowConfig.tolerance_minutes,
       enabled: windowConfig.enabled,
     });
@@ -4304,8 +4306,8 @@ router.post('/promotor/routes/:id/checkin', promotorAuth, async (req, res) => {
         try {
           visitRes = await query(
             `INSERT INTO pdv_visits (organization_id, promoter_id, pdv_id, visit_date, slot_time, checkin_at, checkin_latitude, checkin_longitude, checkin_photo_url, checkin_device, status)
-              VALUES ($1,$2,$3,$4,$5,NOW(),$6,$7,$8,$9,'active') RETURNING id`,
-            [req.orgId, req.employeeId, pdvId, todayStr, slotKey, latitude, longitude, effectivePhotoUrl, device]
+              VALUES ($1,$2,$3,$4,$5,COALESCE($10::timestamptz, NOW()),$6,$7,$8,$9,'active') RETURNING id`,
+            [req.orgId, req.employeeId, pdvId, todayStr, slotKey, latitude, longitude, effectivePhotoUrl, device, offlineAt]
           );
         } catch (insErr) {
           // Banco ainda no schema antigo (única chave sem slot): cai no INSERT
@@ -4351,10 +4353,10 @@ router.post('/promotor/routes/:id/checkin', promotorAuth, async (req, res) => {
     }
 
     const result = await query(
-      `UPDATE merch_routes SET status='in_progress', checkin_at=NOW(), checkin_latitude=$2,
+      `UPDATE merch_routes SET status='in_progress', checkin_at=COALESCE($6::timestamptz, NOW()), checkin_latitude=$2,
        checkin_longitude=$3, checkin_device=$4, checkin_photo_url=$5, updated_at=NOW()
        WHERE id=$1 RETURNING *`,
-      [req.params.id, latitude, longitude, device, effectivePhotoUrl]
+      [req.params.id, latitude, longitude, device, effectivePhotoUrl, offlineAt]
     );
 
     if (all_routes_at_pdv) {
@@ -4362,12 +4364,12 @@ router.post('/promotor/routes/:id/checkin', promotorAuth, async (req, res) => {
       // Antes ela atingia todas as rotas do PDV do dia, o que fazia o check-in
       // das 07:00 validar também a rota das 13:00.
       await query(
-        `UPDATE merch_routes SET status='in_progress', checkin_at=COALESCE(checkin_at, NOW()), checkin_latitude=$1,
+        `UPDATE merch_routes SET status='in_progress', checkin_at=COALESCE(checkin_at, $10::timestamptz, NOW()), checkin_latitude=$1,
          checkin_longitude=$2, checkin_device=$3, checkin_photo_url=COALESCE(checkin_photo_url, $4), updated_at=NOW()
          WHERE promoter_id=$5 AND pdv_id=$6 AND visit_date=$7 AND status IN ('scheduled','confirmed')
            AND COALESCE(window_start, scheduled_time, '00:00'::time) = $8::time
            AND id <> $9`,
-        [latitude, longitude, device, effectivePhotoUrl, req.employeeId, pdvId, route.rows[0].visit_date, slotKey, req.params.id]
+        [latitude, longitude, device, effectivePhotoUrl, req.employeeId, pdvId, route.rows[0].visit_date, slotKey, req.params.id, offlineAt]
       );
     }
 
@@ -4387,7 +4389,7 @@ router.post('/promotor/routes/:id/checkin', promotorAuth, async (req, res) => {
     await query(
       `INSERT INTO route_execution_logs (route_id, action, details, performed_by, source)
        VALUES ($1,'checkin',$2,$3,'app')`,
-      [req.params.id, JSON.stringify({ latitude, longitude, has_photo: !!effectivePhotoUrl, is_first_at_pdv: isFirstRouteAtPdv, visit_id: visitId, slot_key: slotKey, late: timeEval.late }), req.employeeId]
+      [req.params.id, JSON.stringify({ latitude, longitude, has_photo: !!effectivePhotoUrl, is_first_at_pdv: isFirstRouteAtPdv, visit_id: visitId, slot_key: slotKey, late: timeEval.late, offline: !!offlineAt, offline_at: offlineAt }), req.employeeId]
     );
 
     // Controle de ponto pelo check-in: com a opção ativa no tenant, a foto da
@@ -4401,19 +4403,19 @@ router.post('/promotor/routes/:id/checkin', promotorAuth, async (req, res) => {
         if (!['pj', 'freelance', 'freelancer'].includes(employmentType)) {
           const existing = await query(
             `SELECT id FROM time_punches WHERE employee_id=$1 AND punch_type='entrada'
-               AND (punched_at AT TIME ZONE 'America/Sao_Paulo')::date = (NOW() AT TIME ZONE 'America/Sao_Paulo')::date
+               AND (punched_at AT TIME ZONE 'America/Sao_Paulo')::date = (COALESCE($2::timestamptz, NOW()) AT TIME ZONE 'America/Sao_Paulo')::date
              LIMIT 1`,
-            [req.employeeId]
+            [req.employeeId, offlineAt]
           );
           if (!existing.rows.length) {
             const punchRes = await query(
               `INSERT INTO time_punches (organization_id, employee_id, punch_type, punched_at, latitude, longitude,
                  pdv_id, geo_status, device_info, ip_address, sync_status, source, justification)
-               VALUES ($1,$2,'entrada',NOW(),$3,$4,$5,'dentro_area',$6,$7,'synced','checkin',$8)
+               VALUES ($1,$2,'entrada',COALESCE($9::timestamptz, NOW()),$3,$4,$5,'dentro_area',$6,$7,'synced','checkin',$8)
                RETURNING id, punch_type, punched_at`,
               [route.rows[0].organization_id || req.orgId, req.employeeId, latitude ?? null, longitude ?? null,
                pdvId, device || req.headers['user-agent'] || null, req.ip || null,
-               'Entrada automática pelo check-in (foto da fachada)']
+               'Entrada automática pelo check-in (foto da fachada)', offlineAt]
             );
             autoPunch = punchRes.rows[0] || null;
           }
@@ -5036,8 +5038,8 @@ router.post('/promotor/routes/:id/photos', promotorAuth, async (req, res) => {
 router.post('/promotor/routes/:id/checkout', promotorAuth, async (req, res) => {
   try {
     const { latitude, longitude, photo_url, notes } = req.body;
-    const nowBR = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Sao_Paulo' }));
-    const todayStr = `${nowBR.getFullYear()}-${String(nowBR.getMonth()+1).padStart(2,'0')}-${String(nowBR.getDate()).padStart(2,'0')}`;
+    const offlineAt = resolveOfflineInstant(req.body.offline_at);
+    const todayStr = saoPauloDateStr(offlineAt || new Date());
 
     // Get route info
     const routeRes = await query('SELECT * FROM merch_routes WHERE id=$1 AND promoter_id=$2', [req.params.id, req.employeeId]);
@@ -5095,10 +5097,10 @@ router.post('/promotor/routes/:id/checkout', promotorAuth, async (req, res) => {
 
     // Complete the route
     const result = await query(
-      `UPDATE merch_routes SET status='completed', checkout_at=NOW(), checkout_latitude=$2,
+      `UPDATE merch_routes SET status='completed', checkout_at=COALESCE($6::timestamptz, NOW()), checkout_latitude=$2,
        checkout_longitude=$3, completion_notes=$4, progress_pct=100,
-       completed_at=NOW(), updated_at=NOW() WHERE id=$1 AND promoter_id=$5 RETURNING *`,
-      [req.params.id, latitude, longitude, notes, req.employeeId]
+       completed_at=COALESCE($6::timestamptz, NOW()), updated_at=NOW() WHERE id=$1 AND promoter_id=$5 RETURNING *`,
+      [req.params.id, latitude, longitude, notes, req.employeeId, offlineAt]
     );
 
     // Rotas de outros PDVs permanecem abertas: o checkout é sempre manual.
@@ -5183,8 +5185,8 @@ router.post('/promotor/routes/:id/checkout', promotorAuth, async (req, res) => {
 router.post('/promotor/pdv-checkout', promotorAuth, async (req, res) => {
   try {
     const { pdv_id, latitude, longitude, photo_url, notes, slot_time, route_id } = req.body;
-    const nowBR = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Sao_Paulo' }));
-    const todayStr = `${nowBR.getFullYear()}-${String(nowBR.getMonth()+1).padStart(2,'0')}-${String(nowBR.getDate()).padStart(2,'0')}`;
+    const offlineAt = resolveOfflineInstant(req.body.offline_at);
+    const todayStr = saoPauloDateStr(offlineAt || new Date());
 
     // Resolve o slot do checkout:
     //   1. slot_time explícito no corpo;
@@ -5242,10 +5244,10 @@ router.post('/promotor/pdv-checkout', promotorAuth, async (req, res) => {
     // Update PDV visit
     try {
       const result = await query(
-        `UPDATE pdv_visits SET checkout_at=NOW(), checkout_latitude=$3, checkout_longitude=$4,
+        `UPDATE pdv_visits SET checkout_at=COALESCE($9::timestamptz, NOW()), checkout_latitude=$3, checkout_longitude=$4,
          checkout_photo_url=$5, status='completed', notes=$6, updated_at=NOW()
          WHERE promoter_id=$1 AND pdv_id=$2 AND visit_date=$7 AND slot_time=$8::time RETURNING *`,
-        [req.employeeId, pdv_id, latitude, longitude, photo_url, notes, todayStr, slotKey]
+        [req.employeeId, pdv_id, latitude, longitude, photo_url, notes, todayStr, slotKey, offlineAt]
       );
 
       if (result.rows.length) {
@@ -5294,8 +5296,7 @@ router.post('/promotor/pdv-checkout/photo', promotorAuth, async (req, res) => {
     const { pdv_id, photo_url, slot_time } = req.body;
     if (!pdv_id || !photo_url) return res.status(400).json({ error: 'pdv_id e photo_url obrigatórios' });
 
-    const nowBR = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Sao_Paulo' }));
-    const todayStr = `${nowBR.getFullYear()}-${String(nowBR.getMonth()+1).padStart(2,'0')}-${String(nowBR.getDate()).padStart(2,'0')}`;
+    const todayStr = saoPauloDateStr(resolveOfflineInstant(req.body.offline_at) || new Date());
 
     // Sem slot explícito, anexa à visita mais recente do PDV (a última
     // encerrada). Nunca a todas: a foto de saída pertence a um slot só.

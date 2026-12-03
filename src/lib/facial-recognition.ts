@@ -6,8 +6,13 @@
  * Comparison is done via euclidean distance — runs 100% in the browser.
  */
 import * as faceapi from 'face-api.js';
+import { Capacitor } from '@capacitor/core';
 
-const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model';
+// No app iOS os modelos vão dentro do pacote (scripts/copy-face-models.mjs);
+// no PWA o service worker guarda os da CDN após o primeiro uso.
+const MODEL_URL = Capacitor.isNativePlatform()
+  ? '/face-models'
+  : 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model';
 
 let modelsLoaded = false;
 let modelsLoadingPromise: Promise<void> | null = null;

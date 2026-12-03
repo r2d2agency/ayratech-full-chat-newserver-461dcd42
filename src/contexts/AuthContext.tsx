@@ -80,7 +80,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       try {
         const { user } = await authApi.getMe();
         setUser(user);
-      } catch {
+      } catch (err: any) {
+        if (!(err?.status >= 400 && err.status < 500)) return; // sem rede: mantém a sessão
         clearAuthToken();
         sessionStorage.removeItem('user_org_id');
         setUser(null);
@@ -99,8 +100,9 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
           if (u.organization_id) {
             sessionStorage.setItem('user_org_id', u.organization_id);
           }
-        } catch {
-          clearAuthToken();
+        } catch (err: any) {
+          // Só um token recusado encerra a sessão; queda de rede não.
+          if (err?.status >= 400 && err.status < 500) clearAuthToken();
         }
       }
       setIsLoading(false);
