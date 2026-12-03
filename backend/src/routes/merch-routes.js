@@ -1240,13 +1240,44 @@ router.put('/routes/:id', async (req, res) => {
 // A tela de edição usa o mesmo formulário da criação. O GET devolve a série
 // como configuração; o PUT refaz a programação a partir da rota editada.
 
-const SERIES_OPEN_STATUSES = ['scheduled', 'confirmed'];
+const SERIES_OPEN_STATUSES = ['scheduled', 'confirmed', 'pending', 'changed'];
+const isOpenRoute = (r) => SERIES_OPEN_STATUSES.includes(r.status) && !r.checkin_at;
+const SERIES_COLUMNS = `id, promoter_id, supervisor_id, pdv_id, brand_id, checklist_id, checklist_ids, visit_date::text AS visit_date,
+    scheduled_time::text AS scheduled_time, window_start, window_end, estimated_duration_min, priority, visit_type,
+    recurrence, notes, status, checkin_at, created_by, created_at`;
+
+async function attachRouteBrands(rows, q) {
+  const brandRows = (await q(
+    'SELECT route_id, brand_id, checklist_id, checklist_ids FROM route_brands WHERE route_id = ANY($1::uuid[]) ORDER BY sort_order',
+    [rows.map((r) => r.id)]
+  )).rows;
+  const idsOf = (r) => (Array.isArray(r.checklist_ids) && r.checklist_ids.length ? r.checklist_ids : [r.checklist_id].filter(Boolean));
+  for (const row of rows) {
+    const own = brandRows.filter((b) => b.route_id === row.id);
+    row.brands = own.length > 0
+      ? own.map((b) => ({ brand_id: b.brand_id, checklist_ids: idsOf(b) }))
+      : (row.brand_id ? [{ brand_id: row.brand_id, checklist_ids: idsOf(row) }] : []);
+  }
+}
+
+// Outras rotas recorrentes do mesmo promotor e PDV, só com marcas desta série, que
+// não fazem parte dela (série duplicada ou antiga que ficou dividida). Só entram na
+// alteração se a pessoa marcar: podem ser uma segunda visita de verdade.
+async function findRelatedRoutes(q, { orgId, base, rows, from, brandIds }) {
+  const found = (await q(
+    `SELECT ${SERIES_COLUMNS} FROM merch_routes
+      WHERE organization_id=$1 AND promoter_id=$2 AND pdv_id=$3 AND visit_date >= $4::date
+        AND status = ANY($5::text[]) AND checkin_at IS NULL AND NOT (id = ANY($6::uuid[]))
+      ORDER BY visit_date`,
+    [orgId, base.promoter_id, base.pdv_id, from, SERIES_OPEN_STATUSES, rows.map((r) => r.id)]
+  )).rows.filter((r) => { const t = parseRecurrence(r.recurrence)?.type; return t && t !== 'none'; });
+  await attachRouteBrands(found, q);
+  return found.filter((r) => r.brands.length > 0 && r.brands.every((b) => brandIds.has(b.brand_id)));
+}
 
 // Carrega a rota base e as demais da mesma série, com marcas e checklists.
 async function loadRouteSeries(routeId, orgId, q = query) {
-  const cols = `id, promoter_id, supervisor_id, pdv_id, brand_id, checklist_id, checklist_ids, visit_date::text AS visit_date,
-    scheduled_time::text AS scheduled_time, window_start, window_end, estimated_duration_min, priority, visit_type,
-    recurrence, notes, status, checkin_at, created_by, created_at`;
+  const cols = SERIES_COLUMNS;
   const base = (await q(`SELECT ${cols} FROM merch_routes WHERE id=$1 AND organization_id=$2`, [routeId, orgId])).rows[0];
   if (!base) return null;
   const rec = parseRecurrence(base.recurrence);
@@ -1268,21 +1299,11 @@ async function loadRouteSeries(routeId, orgId, q = query) {
   }
   rows.sort((a, b) => a.visit_date.localeCompare(b.visit_date));
 
-  const brandRows = (await q(
-    'SELECT route_id, brand_id, checklist_id, checklist_ids FROM route_brands WHERE route_id = ANY($1::uuid[]) ORDER BY sort_order',
-    [rows.map((r) => r.id)]
-  )).rows;
-  const idsOf = (r) => (Array.isArray(r.checklist_ids) && r.checklist_ids.length ? r.checklist_ids : [r.checklist_id].filter(Boolean));
-  for (const row of rows) {
-    const own = brandRows.filter((b) => b.route_id === row.id);
-    row.brands = own.length > 0
-      ? own.map((b) => ({ brand_id: b.brand_id, checklist_ids: idsOf(b) }))
-      : (row.brand_id ? [{ brand_id: row.brand_id, checklist_ids: idsOf(row) }] : []);
-  }
+  await attachRouteBrands(rows, q);
 
   const today = (await q(`SELECT (NOW() AT TIME ZONE 'America/Sao_Paulo')::date::text AS today`)).rows[0].today;
   const from = base.visit_date > today ? base.visit_date : today;
-  const isOpen = (r) => SERIES_OPEN_STATUSES.includes(r.status) && !r.checkin_at;
+  const isOpen = isOpenRoute;
   const future = rows.filter((r) => isOpen(r) && r.visit_date >= from);
 
   // Configuração atual: a guardada na série ou, em séries antigas, a deduzida das rotas.
@@ -1426,12 +1447,33 @@ router.put('/routes/:id/series', async (req, res) => {
       brands,
     };
     const start = body.visit_date < base.visit_date ? body.visit_date : base.visit_date;
-    const cutoff = start > today ? start : today; // o passado nunca é alterado
-    const open = rows.filter((r) => isOpen(r) && r.visit_date >= cutoff);
+    let cutoff = start > today ? start : today; // o passado nunca é alterado
+    // Rotas da série entre hoje e a rota aberta: ficam de fora, a não ser que a pessoa peça
+    const earlier = rows.filter((r) => isOpen(r) && r.visit_date >= today && r.visit_date < cutoff);
+    const fromToday = body.from_today === true && earlier.length > 0;
+    if (fromToday) {
+      cutoff = today;
+      if (earlier[0].visit_date < target.visit_date) target.visit_date = earlier[0].visit_date;
+    }
+    const brandIds = new Set([...brands, ...config.brands].map((b) => b.brand_id));
+    const related = await findRelatedRoutes(q, { orgId, base, rows, from: cutoff, brandIds });
+    const wanted = new Set(Array.isArray(body.include_related) ? body.include_related : []);
+    const included = related.filter((r) => wanted.has(r.id));
+    if (included.length > 0) {
+      const locked = await q(
+        'SELECT id, status, checkin_at FROM merch_routes WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE',
+        [included.map((r) => r.id)]
+      );
+      if (locked.rows.length !== included.length || !locked.rows.every(isOpenRoute)) {
+        return await fail(409, 'Uma das rotas acabou de ser iniciada. Revise a alteração novamente.');
+      }
+    }
+    // As da própria série vêm primeiro: na mesma data, é ela que fica
+    const open = [...rows.filter((r) => isOpen(r) && r.visit_date >= cutoff), ...included];
     const kept = rows.filter((r) => !isOpen(r) && r.visit_date >= cutoff);
     // Sem mudança na programação, só os dados da rota mudam: rotas que alguém
     // já removeu ou ajustou num dia específico continuam como estão.
-    const scheduleChanged = !sameSeriesConfig(target, config);
+    const scheduleChanged = fromToday || included.length > 0 || !sameSeriesConfig(target, config);
     const pdvChanged = body.pdv_id !== base.pdv_id;
     let diff = { update: open.map((row) => ({ row, brands: row.brands })), create: [], remove: [] };
     if (scheduleChanged) {
@@ -1448,6 +1490,8 @@ router.put('/routes/:id/series', async (req, res) => {
       moved_dates: moves.slice(0, 60).map((u) => ({ from: u.row.visit_date, to: u.newDate })),
       created: diff.create.length, removed: diff.remove.length, kept: kept.length,
       removed_dates: diff.remove.map((r) => r.visit_date).slice(0, 60),
+      earlier_dates: earlier.map((r) => r.visit_date),
+      related: related.map((r) => ({ id: r.id, visit_date: r.visit_date, scheduled_time: r.scheduled_time })),
     };
     if (body.preview) {
       await q('ROLLBACK');
@@ -1530,7 +1574,7 @@ router.put('/routes/:id/series', async (req, res) => {
       }
     }
     await q('COMMIT');
-    logInfo('routes.series_updated', { base_route: base.id, series_id: seriesId, ...summary, removed_dates: undefined, moved_dates: undefined });
+    logInfo('routes.series_updated', { base_route: base.id, series_id: seriesId, ...summary, removed_dates: undefined, moved_dates: undefined, earlier_dates: undefined, related: included.length });
     res.json(summary);
   } catch (err) {
     if (client) await client.query('ROLLBACK').catch(() => {});

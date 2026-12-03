@@ -61,6 +61,9 @@ const routeDays = (list: any[]): number[] => {
   return WEEK_ORDER.filter(wd => all.has(wd));
 };
 
+const listDates = (dates: string[]) =>
+  dates.slice(0, 8).map(d => format(parseISO(d), 'EEEEEE dd/MM', { locale: ptBR })).join(', ') + (dates.length > 8 ? ' e outras' : '');
+
 const describeRecurrence = (series: any): string => {
   const n = Number(series.recurrence_interval) || 1;
   const until = series.recurrence_until ? ` até ${format(parseISO(series.recurrence_until), 'dd/MM/yyyy')}` : '';
@@ -344,6 +347,16 @@ export default function MerchRotas() {
     } finally {
       setLoadingSeries(false);
     }
+  };
+
+  // Recalcula o impacto quando a pessoa inclui ou tira as rotas que ficariam de fora
+  const changeSeriesOptions = (patch: any) => {
+    if (!selectedRoute?.id || !seriesConfirm) return;
+    const data = { ...seriesConfirm.data, ...patch };
+    updateSeries.mutate({ id: selectedRoute.id, ...data, preview: true }, {
+      onSuccess: (summary: any) => setSeriesConfirm({ data, summary }),
+      onError: (err: any) => { toast.error(describeMutationError(err, 'Erro ao calcular a alteração'), { duration: 10000 }); },
+    });
   };
 
   const confirmSeriesUpdate = () => {
@@ -975,7 +988,7 @@ export default function MerchRotas() {
 
         {/* Impacto da edição da série */}
         <AlertDialog open={!!seriesConfirm} onOpenChange={(o) => !o && !updateSeries.isPending && setSeriesConfirm(null)}>
-          <AlertDialogContent>
+          <AlertDialogContent className="max-h-[90vh] overflow-y-auto">
             <AlertDialogHeader>
               <AlertDialogTitle>Confirmar alteração da série</AlertDialogTitle>
               <AlertDialogDescription asChild>
@@ -998,6 +1011,28 @@ export default function MerchRotas() {
                   </p>
                   {seriesConfirm?.summary?.kept > 0 && (
                     <p>{seriesConfirm.summary.kept} rota(s) já iniciada(s), concluída(s) ou justificada(s) não mudam.</p>
+                  )}
+                  {seriesConfirm?.summary?.earlier_dates?.length > 0 && (
+                    <label className="flex items-start gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-2 mt-2 cursor-pointer text-foreground">
+                      <Checkbox className="mt-0.5" disabled={updateSeries.isPending} checked={!!seriesConfirm.data.from_today}
+                        onCheckedChange={(v) => changeSeriesOptions({ from_today: v === true, include_related: [] })} />
+                      <span>
+                        <b>Aplicar desde hoje.</b> Há {seriesConfirm.summary.earlier_dates.length} rota(s) desta série antes da data escolhida, que ficariam nos dias antigos:{' '}
+                        {listDates(seriesConfirm.summary.earlier_dates)}.
+                      </span>
+                    </label>
+                  )}
+                  {seriesConfirm?.summary?.related?.length > 0 && (
+                    <label className="flex items-start gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-2 mt-2 cursor-pointer text-foreground">
+                      <Checkbox className="mt-0.5" disabled={updateSeries.isPending} checked={!!seriesConfirm.data.include_related?.length}
+                        onCheckedChange={(v) => changeSeriesOptions({ include_related: v === true ? seriesConfirm.summary.related.map((r: any) => r.id) : [] })} />
+                      <span>
+                        <b>Incluir rotas de outra série.</b> Este promotor tem mais {seriesConfirm.summary.related.length} rota(s) neste PDV com as mesmas marcas:{' '}
+                        {listDates(seriesConfirm.summary.related.map((r: any) => r.visit_date))}
+                        {' '}(horário {[...new Set(seriesConfirm.summary.related.map((r: any) => r.scheduled_time?.slice(0, 5) || 'livre'))].join(', ')}).
+                        Marque se forem sobras ou repetidas: elas serão juntadas a esta série. Não marque se for uma segunda visita de verdade.
+                      </span>
+                    </label>
                   )}
                 </div>
               </AlertDialogDescription>
