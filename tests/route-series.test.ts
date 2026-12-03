@@ -52,8 +52,19 @@ test('série antiga: não mistura outra criação igual feita em seguida', () =>
 
 test('diferença aproveita a rota da mesma data e não duplica a já iniciada', () => {
   const plan = ['2026-12-01', '2026-12-07', '2026-12-08', '2026-12-09'].map((date) => ({ date, brands: [] }));
-  const diff = diffSeries(plan, [{ id: 'r7', visit_date: '2026-12-07' }, { id: 'r10', visit_date: '2026-12-10' }], [{ id: 'k8', visit_date: '2026-12-08' }], '2026-12-03');
+  const diff = diffSeries(plan, [{ id: 'r7', visit_date: '2026-12-07' }, { id: 'r15', visit_date: '2026-12-15' }], [{ id: 'k8', visit_date: '2026-12-08' }], '2026-12-03');
   assert.deepEqual(diff.update.map((u: any) => u.row.id), ['r7']);
   assert.deepEqual(diff.create.map((c: any) => c.date), ['2026-12-09']);
-  assert.deepEqual(diff.remove.map((r: any) => r.id), ['r10']);
+  assert.deepEqual(diff.remove.map((r: any) => r.id), ['r15']);
+});
+
+test('trocar seg/qua/sex por qui/sáb move as rotas da semana e remove só a sobra', () => {
+  const input = { ...weekly, recurrence_until: '2026-12-20' };
+  const open = planSeries({ ...input, brands: [brand('a', [1, 3, 5])] }).map((p: any, i: number) => ({ id: `r${i}`, visit_date: p.date }));
+  const diff = diffSeries(planSeries({ ...input, brands: [brand('a', [4, 6])] }), open, [], '2026-12-07');
+  assert.deepEqual(diff.update.map((u: any) => [u.row.visit_date, u.newDate]), [
+    ['2026-12-07', '2026-12-10'], ['2026-12-09', '2026-12-12'], ['2026-12-14', '2026-12-17'], ['2026-12-16', '2026-12-19'],
+  ]);
+  assert.equal(diff.create.length, 0);
+  assert.deepEqual(diff.remove.map((r: any) => r.visit_date), ['2026-12-11', '2026-12-18']);
 });

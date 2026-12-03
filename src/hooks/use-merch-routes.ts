@@ -102,6 +102,14 @@ export function useUpdateMerchRoute() {
 // Edição de "esta e todas futuras": configuração da série e gravação (preview=true só calcula o impacto)
 export const fetchRouteSeries = (id: string) => api<any>(`/api/merch/routes/${id}/series`);
 
+export function useRouteSeries(id?: string) {
+  return useQuery({
+    queryKey: ['merch-route', id, 'series'],
+    queryFn: () => fetchRouteSeries(id!),
+    enabled: !!id,
+  });
+}
+
 export function useUpdateRouteSeries() {
   const qc = useQueryClient();
   return useMutation({

@@ -10,6 +10,8 @@ export const weekdayOf = (date) => new Date(`${date}T12:00:00Z`).getUTCDay();
 
 const addDays = (date, days) => new Date(new Date(`${date}T12:00:00Z`).getTime() + days * DAY_MS).toISOString().slice(0, 10);
 
+const mondayOf = (date) => addDays(date, -((weekdayOf(date) + 6) % 7));
+
 const sortedWeekdays = (list) => [...new Set((Array.isArray(list) ? list : []).map(Number))].sort((a, b) => a - b);
 
 export function parseRecurrence(value) {
@@ -243,7 +245,9 @@ export function sameSeriesConfig(a, b) {
 
 // Compara o planejado com o que existe. `open` são as rotas que podem mudar e
 // `kept` as já iniciadas, concluídas ou justificadas, cujas datas não recebem
-// uma segunda rota. Rotas na mesma data são aproveitadas, para o id não mudar.
+// uma segunda rota. Rotas na mesma data são aproveitadas, para o id não mudar. Na troca
+// de dias (ex.: seg/qua/sex -> qui/sáb), as rotas da semana são movidas para os
+// dias novos; só a sobra é removida e só o que falta é criado.
 export function diffSeries(plan, open, kept, cutoff) {
   const keptDates = new Set(kept.map((r) => r.visit_date));
   const byDate = new Map();
@@ -257,5 +261,14 @@ export function diffSeries(plan, open, kept, cutoff) {
     if (row) { update.push({ row, brands: item.brands }); used.add(row.id); }
     else if (!keptDates.has(item.date)) create.push(item);
   }
-  return { update, create, remove: open.filter((r) => !used.has(r.id)) };
+  const leftover = open.filter((r) => !used.has(r.id)).sort((a, b) => a.visit_date.localeCompare(b.visit_date));
+  const moved = new Set();
+  const toCreate = create.filter((item) => {
+    const row = leftover.find((r) => !moved.has(r.id) && mondayOf(r.visit_date) === mondayOf(item.date));
+    if (!row) return true;
+    moved.add(row.id);
+    update.push({ row, brands: item.brands, newDate: item.date });
+    return false;
+  });
+  return { update, create: toCreate, remove: leftover.filter((r) => !moved.has(r.id)) };
 }

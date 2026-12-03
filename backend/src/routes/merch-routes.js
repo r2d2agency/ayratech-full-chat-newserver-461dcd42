@@ -1442,8 +1442,11 @@ router.put('/routes/:id/series', async (req, res) => {
         return await fail(400, 'Com estes dias e datas nenhuma rota seria criada a partir de hoje.');
       }
     }
+    const moves = diff.update.filter((u) => u.newDate);
     const summary = {
-      updated: diff.update.length, created: diff.create.length, removed: diff.remove.length, kept: kept.length,
+      updated: diff.update.length - moves.length, moved: moves.length,
+      moved_dates: moves.slice(0, 60).map((u) => ({ from: u.row.visit_date, to: u.newDate })),
+      created: diff.create.length, removed: diff.remove.length, kept: kept.length,
       removed_dates: diff.remove.map((r) => r.visit_date).slice(0, 60),
     };
     if (body.preview) {
@@ -1472,6 +1475,14 @@ router.put('/routes/:id/series', async (req, res) => {
           type: config.recurrence_type, interval: config.recurrence_interval, until: config.recurrence_until,
           series_id: seriesId, brands: config.brands,
         }), ...changed.map((f) => clean(body[f]))]
+      );
+    }
+    for (const { row, newDate } of moves) {
+      await q('UPDATE merch_routes SET visit_date=$2 WHERE id=$1', [row.id, newDate]);
+      await q(
+        `INSERT INTO route_edit_audit_logs (route_id, field_changed, old_value, new_value, edited_by, editor_role, source, reason, route_was_completed)
+         VALUES ($1,'visit_date',$2,$3,$4,'admin','web','Troca de dias da série',false)`,
+        [row.id, row.visit_date, newDate, req.userId]
       );
     }
     // Séries antigas ganham identificador também nas rotas que não mudam
@@ -1519,7 +1530,7 @@ router.put('/routes/:id/series', async (req, res) => {
       }
     }
     await q('COMMIT');
-    logInfo('routes.series_updated', { base_route: base.id, series_id: seriesId, ...summary, removed_dates: undefined });
+    logInfo('routes.series_updated', { base_route: base.id, series_id: seriesId, ...summary, removed_dates: undefined, moved_dates: undefined });
     res.json(summary);
   } catch (err) {
     if (client) await client.query('ROLLBACK').catch(() => {});

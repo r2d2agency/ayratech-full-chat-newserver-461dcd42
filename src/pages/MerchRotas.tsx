@@ -16,7 +16,7 @@ import { Progress } from "@/components/ui/progress";
 import { Calendar, ChevronLeft, ChevronRight, Plus, MapPin, Clock, User, UserPlus, Eye, Copy, Trash2, Edit, Filter, Repeat, Sparkles, Package, RefreshCw, X, CheckCircle2, Activity, Store, Info, ChevronsUpDown, Check, AlertTriangle, Camera, Boxes } from "lucide-react";
 import { cn } from "@/lib/utils";
 import AIRoutePlanner from "@/components/merch/AIRoutePlanner";
-import { useMerchRoutes, useCreateMerchRoute, useUpdateMerchRoute, useUpdateRouteSeries, fetchRouteSeries, useDeleteMerchRoute, useDuplicateMerchRoute, useBulkDeleteMerchRoutes, useBrandChecklists, useBrandPromoters, useRouteMixPreview, useRouteProducts, useAddRouteProduct, useRemoveRouteProduct, useSyncRouteProducts, useJustifyRoute, useAssignPromoter, useTransferPromoterRoutes } from "@/hooks/use-merch-routes";
+import { useMerchRoutes, useCreateMerchRoute, useUpdateMerchRoute, useUpdateRouteSeries, fetchRouteSeries, useRouteSeries, useDeleteMerchRoute, useDuplicateMerchRoute, useBulkDeleteMerchRoutes, useBrandChecklists, useBrandPromoters, useRouteMixPreview, useRouteProducts, useAddRouteProduct, useRemoveRouteProduct, useSyncRouteProducts, useJustifyRoute, useAssignPromoter, useTransferPromoterRoutes } from "@/hooks/use-merch-routes";
 import { useSuperadmin } from "@/hooks/use-superadmin";
 import { useAuth } from "@/contexts/AuthContext";
 import { useBrands, useBrandPdvs, usePdvBrands } from "@/hooks/use-merchandising";
@@ -41,6 +41,37 @@ const STATUS_LABELS: Record<string, string> = {
   scheduled: 'Agendada', confirmed: 'Confirmada', changed: 'Alterada',
   in_progress: 'Em Andamento', completed: 'Concluída', not_done: 'Não Realizada',
   pending_justification: 'Pendente Justificativa', cancelled: 'Cancelada',
+};
+
+const WEEKDAY_LABELS = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
+// Na API: 0=Dom, 1=Seg ... 6=Sáb. Na tela a semana começa na segunda.
+const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
+const weekdayLabel = (wd: number) => WEEKDAY_LABELS[WEEK_ORDER.indexOf(wd)];
+
+// Dias em que a marca roda (vazio = todos os dias da rota). Mesma regra do servidor.
+const brandDays = (b: any): number[] => {
+  const own: number[] = b.weekdays || [];
+  const checklists = (b.checklists || []).filter((c: any) => c.checklist_id);
+  if (own.length === 0 && checklists.some((c: any) => !c.weekdays?.length)) return [];
+  const all = new Set<number>([...own, ...checklists.flatMap((c: any) => c.weekdays || [])]);
+  return WEEK_ORDER.filter(wd => all.has(wd));
+};
+const routeDays = (list: any[]): number[] => {
+  const all = new Set<number>(list.flatMap(brandDays));
+  return WEEK_ORDER.filter(wd => all.has(wd));
+};
+
+const describeRecurrence = (series: any): string => {
+  const n = Number(series.recurrence_interval) || 1;
+  const until = series.recurrence_until ? ` até ${format(parseISO(series.recurrence_until), 'dd/MM/yyyy')}` : '';
+  if (series.recurrence_type === 'daily') return `${n > 1 ? `A cada ${n} dias` : 'Todos os dias'}${until}`;
+  if (series.recurrence_type === 'monthly') return `${n > 1 ? `A cada ${n} meses` : 'Todo mês'}, dia ${Number(series.visit_date.slice(8, 10))}${until}`;
+  if (series.recurrence_type === 'weekly') {
+    const days = routeDays(series.brands);
+    const list = days.length > 0 ? days : [parseISO(series.visit_date).getDay()];
+    return `${n > 1 ? `A cada ${n} semanas` : 'Toda semana'}: ${list.map(weekdayLabel).join(', ')}${until}`;
+  }
+  return 'Não se repete';
 };
 
 export default function MerchRotas() {
@@ -159,6 +190,11 @@ export default function MerchRotas() {
     const rec = typeof route.recurrence === 'string' ? JSON.parse(route.recurrence) : route.recurrence;
     return rec?.type && rec.type !== 'none';
   };
+
+  const { data: allBrands = [] } = useBrands();
+  const { data: viewSeries, isError: viewSeriesError } = useRouteSeries(hasFutureSiblings(viewRoute) ? viewRoute.id : undefined);
+  const brandName = (id: string) => viewRoute?.route_brands?.find((b: any) => b.brand_id === id)?.brand_name
+    || (allBrands as any[]).find((b: any) => b.id === id)?.name || 'Marca';
 
   // Extrai a mensagem real do servidor para o toast. O `api.ts` já anexa
   // `error`/`message`/`detail` do body na mensagem do Error, mas o body
@@ -286,22 +322,28 @@ export default function MerchRotas() {
       });
       return;
     }
-    let series = null;
-    if (scope === 'future') {
-      setLoadingSeries(true);
-      try {
-        series = await fetchRouteSeries(route.id);
-      } catch (err: any) {
-        toast.error(describeMutationError(err, 'Erro ao carregar a série'));
-        return;
-      } finally {
-        setLoadingSeries(false);
-      }
-    }
+    if (scope === 'future') return openSeries(route);
     setScopeDialog(null);
-    setEditScope(scope);
-    setEditSeries(series);
+    setEditScope('single');
+    setEditSeries(null);
     setSelectedRoute(route);
+  };
+
+  // Abre o formulário de "esta e todas futuras"
+  const openSeries = async (route: any) => {
+    setLoadingSeries(true);
+    try {
+      const series = await fetchRouteSeries(route.id);
+      setScopeDialog(null);
+      setViewRoute(null);
+      setEditScope('future');
+      setEditSeries(series);
+      setSelectedRoute(route);
+    } catch (err: any) {
+      toast.error(describeMutationError(err, 'Erro ao carregar a série'));
+    } finally {
+      setLoadingSeries(false);
+    }
   };
 
   const confirmSeriesUpdate = () => {
@@ -791,6 +833,30 @@ export default function MerchRotas() {
                 )}
 
                 {/* Notes */}
+                {/* Recorrência */}
+                <div className="flex items-start gap-2 text-sm rounded-md border p-2">
+                  <Repeat className="h-4 w-4 text-primary mt-0.5 shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-[10px] text-muted-foreground">Recorrência</div>
+                    <div className="font-medium">
+                      {!hasFutureSiblings(viewRoute) ? 'Não se repete'
+                        : viewSeries ? describeRecurrence(viewSeries)
+                        : viewSeriesError ? 'Não foi possível carregar' : 'Carregando...'}
+                    </div>
+                    {viewSeries?.recurrence_type === 'weekly' && viewSeries.brands.length > 1 && viewSeries.brands.map((b: any) => (
+                      <div key={b.brand_id} className="text-[10px] text-muted-foreground">
+                        {brandName(b.brand_id)}: {brandDays(b).map(weekdayLabel).join(', ') || 'todos os dias da rota'}
+                      </div>
+                    ))}
+                  </div>
+                  {hasFutureSiblings(viewRoute) && !isLockedRoute(viewRoute) && (
+                    <Button variant="ghost" size="sm" className="h-7 text-xs" disabled={loadingSeries}
+                      onClick={() => { openSeries(viewRoute); }}>
+                      {loadingSeries ? 'Abrindo...' : 'Alterar'}
+                    </Button>
+                  )}
+                </div>
+
                 {viewRoute.notes && (
                   <div className="text-xs text-muted-foreground bg-muted/30 p-2 rounded-md">{viewRoute.notes}</div>
                 )}
@@ -914,7 +980,14 @@ export default function MerchRotas() {
               <AlertDialogTitle>Confirmar alteração da série</AlertDialogTitle>
               <AlertDialogDescription asChild>
                 <div className="space-y-1">
-                  <p><b>{seriesConfirm?.summary?.updated || 0}</b> rota(s) existente(s) serão mantidas com os novos dados.</p>
+                  <p><b>{seriesConfirm?.summary?.updated || 0}</b> rota(s) continuam na mesma data, com os novos dados.</p>
+                  {seriesConfirm?.summary?.moved > 0 && (
+                    <p>
+                      <b>{seriesConfirm.summary.moved}</b> rota(s) mudarão de dia:{' '}
+                      {seriesConfirm.summary.moved_dates.slice(0, 6).map((m: any) => `${format(parseISO(m.from), 'EEE dd/MM', { locale: ptBR })} → ${format(parseISO(m.to), 'EEE dd/MM', { locale: ptBR })}`).join('; ')}
+                      {seriesConfirm.summary.moved > 6 && ' e outras'}.
+                    </p>
+                  )}
                   <p><b>{seriesConfirm?.summary?.created || 0}</b> rota(s) nova(s) serão criadas.</p>
                   <p className={cn(seriesConfirm?.summary?.removed > 0 && 'text-destructive')}>
                     <b>{seriesConfirm?.summary?.removed || 0}</b> rota(s) serão removidas
@@ -1275,7 +1348,25 @@ function RouteFormDialog({ open, route, scope = 'single', series, saving, onClos
   // Ao salvar, os produtos vêm do mix da marca no PDV; só a rota já iniciada mantém os seus
   const displayProducts = locked ? routeProducts : mixPreview;
   const routeProductIds = new Set(routeProducts.map((p: any) => p.product_id));
-  const WEEKDAY_LABELS = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
+
+  // Liga/desliga um dia em todas as marcas de uma vez
+  const toggleRouteDay = (wd: number) => setMultiBrands(prev => {
+    const days = routeDays(prev);
+    if (days.includes(wd)) {
+      const drop = (list?: number[]) => (list || []).filter(d => d !== wd);
+      return prev.map(b => ({ ...b, weekdays: drop(b.weekdays), checklists: b.checklists?.map(c => ({ ...c, weekdays: drop(c.weekdays) })) }));
+    }
+    return prev.map(b => {
+      // Marca sem dias já acompanha todos os dias da rota
+      if (days.length > 0 && brandDays(b).length === 0) return b;
+      const allRestricted = !!b.checklists?.length && b.checklists.every(c => c.weekdays?.length > 0);
+      return {
+        ...b,
+        weekdays: [...(b.weekdays || []), wd],
+        checklists: allRestricted ? b.checklists!.map(c => ({ ...c, weekdays: [...c.weekdays, wd] })) : b.checklists,
+      };
+    });
+  });
 
   // Múltiplos checklists por marca, cada um com sua própria recorrência de dias
   const BrandChecklistsEditor = ({
@@ -1567,6 +1658,10 @@ function RouteFormDialog({ open, route, scope = 'single', series, saving, onClos
       toast.error('Preencha os campos obrigatórios (Promotor, PDV e Marcas)');
       return;
     }
+    if (isSeries && form.recurrence_type === 'weekly' && routeDays(multiBrands).length === 0) {
+      toast.error('Selecione ao menos um dia da semana');
+      return;
+    }
     const payload: any = { ...form, scheduled_time: form.scheduled_time || null, brands: brandsPayload };
     if (brandsPayload.length > 0) {
       payload.brand_id = brandsPayload[0].brand_id;
@@ -1751,9 +1846,42 @@ function RouteFormDialog({ open, route, scope = 'single', series, saving, onClos
                     </div>
                   </div>
                   {form.recurrence_type === 'weekly' && (
-                    <p className="text-[10px] text-muted-foreground">
-                      Os dias da semana são definidos por marca, logo abaixo, ao configurar cada marca.
-                    </p>
+                    <div className="space-y-1.5">
+                      <Label className="text-xs">Dias da semana da rota</Label>
+                      {multiBrands.length > 0 ? (
+                        <>
+                          <div className="flex flex-wrap gap-1.5">
+                            {WEEK_ORDER.map(wd => {
+                              const active = routeDays(multiBrands).includes(wd);
+                              return (
+                                <button key={wd} type="button" aria-pressed={active} onClick={() => toggleRouteDay(wd)}
+                                  className={cn(
+                                    'h-8 px-3 rounded-md border text-xs font-medium transition-colors',
+                                    active ? 'bg-primary text-primary-foreground border-primary' : 'bg-background text-muted-foreground border-border hover:bg-muted'
+                                  )}
+                                >{weekdayLabel(wd)}</button>
+                              );
+                            })}
+                          </div>
+                          {multiBrands.length > 1 && (
+                            <div className="text-[10px] text-muted-foreground">
+                              {multiBrands.map(mb => (
+                                <div key={mb.brand_id}>
+                                  <b>{brands.find((b: any) => b.id === mb.brand_id)?.name || 'Marca'}:</b>{' '}
+                                  {brandDays(mb).map(weekdayLabel).join(', ') || 'todos os dias da rota'}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          <p className="text-[10px] text-muted-foreground">
+                            {multiBrands.length > 1 ? 'Vale para todas as marcas. Para dias diferentes, clique na marca abaixo.' : 'Selecione os dias em que a rota se repete.'}
+                            {isSeries && ' Ao trocar os dias, as rotas futuras são movidas para os dias novos da mesma semana.'}
+                          </p>
+                        </>
+                      ) : (
+                        <p className="text-[10px] text-muted-foreground">Adicione uma marca abaixo para escolher os dias.</p>
+                      )}
+                    </div>
                   )}
                 </div>
               )}
