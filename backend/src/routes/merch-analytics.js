@@ -603,6 +603,99 @@ router.get('/report/product', authenticate, async (req, res) => {
       row.next_expiry_total = 0;
     });
 
+    // Saldo (Loja + Estoque): a contagem de estoque do promotor fica em
+    // stock_count_items, separada da execução da rota (rpe.qty_store/qty_stock).
+    // Por PDV+produto vale a contagem mais recente do período; sem contagem,
+    // fica o que foi lançado na execução da rota.
+    try {
+      const perPdv = new Map(); // product|pdv -> { store, stock }
+      const rpeParams = [...productParams];
+      const rpeRows = (await query(`
+        SELECT rpe.product_id, r.pdv_id,
+               COALESCE(SUM(rpe.qty_store),0) AS store, COALESCE(SUM(rpe.qty_stock),0) AS stock
+        FROM route_product_executions rpe
+        JOIN merch_routes r ON r.id = rpe.route_id
+        WHERE r.organization_id = $1 ${routeFilters}${andBrand(bx, BrandRule.item('rpe', bx))} ${productFilter}
+        GROUP BY rpe.product_id, r.pdv_id
+      `, rpeParams)).rows;
+      rpeRows.forEach((x) => perPdv.set(`${x.product_id}|${x.pdv_id || ''}`, { store: Number(x.store) || 0, stock: Number(x.stock) || 0 }));
+
+      if (await tableExists('stock_count_items') && await tableExists('stock_count_executions')) {
+        const scParams = [...routeParams];
+        let scFilter = '';
+        if (bx) scFilter += ` AND e.brand_id = ${bx}`;
+        if (product_id) { scFilter += ` AND i.product_id = $${scParams.length + 1}`; scParams.push(product_id); }
+        const counts = (await query(`
+          SELECT DISTINCT ON (r.pdv_id, i.product_id)
+                 i.product_id, r.pdv_id, i.final_store, i.final_stock, i.quantity
+          FROM stock_count_items i
+          JOIN stock_count_executions e ON e.id = i.execution_id
+          JOIN merch_routes r ON r.id = e.route_id
+          WHERE r.organization_id = $1 ${routeFilters}${scFilter}
+            AND (i.final_store IS NOT NULL OR i.final_stock IS NOT NULL OR i.quantity IS NOT NULL)
+          ORDER BY r.pdv_id, i.product_id, r.visit_date DESC, COALESCE(i.collected_at, i.updated_at) DESC NULLS LAST
+        `, scParams)).rows;
+        counts.forEach((c) => {
+          const store = c.final_store != null ? Number(c.final_store) : null;
+          const stock = c.final_stock != null ? Number(c.final_stock) : null;
+          perPdv.set(`${c.product_id}|${c.pdv_id || ''}`, store == null && stock == null
+            ? { store: Number(c.quantity) || 0, stock: 0 }
+            : { store: store || 0, stock: stock || 0 });
+        });
+
+        // Produtos só contados (sem execução na rota) também aparecem
+        const missing = [...new Set(counts
+          .filter((c) => !byProductIdKey(c.product_id, c.pdv_id))
+          .map((c) => c.product_id))];
+        function byProductIdKey(pid, pdv) {
+          return rows.some((row) => String(row.product_id) === String(pid) && (!groupPdv || String(row.pdv_id || '') === String(pdv || '')));
+        }
+        if (missing.length && rows.length < (groupPdv ? 1000 : 200)) {
+          const info = (await query(`
+            SELECT p.id as product_id, p.name as product_name, p.sku, p.image_url as photo_url, b.name as brand_name
+            FROM merch_products p LEFT JOIN merch_brands b ON b.id = p.brand_id
+            WHERE p.id = ANY($1::uuid[])`, [missing])).rows;
+          const pdvNames = new Map((await query(
+            `SELECT id, name FROM pdvs WHERE id = ANY($1::uuid[])`,
+            [[...new Set(counts.map((c) => c.pdv_id).filter(Boolean))]]
+          ).catch(() => ({ rows: [] }))).rows.map((x) => [String(x.id), x.name]));
+          const infoById = new Map(info.map((x) => [String(x.product_id), x]));
+          for (const c of counts) {
+            if (byProductIdKey(c.product_id, c.pdv_id)) continue;
+            const pi = infoById.get(String(c.product_id));
+            if (!pi) continue;
+            rows.push({
+              ...pi,
+              ...(groupPdv ? { pdv_id: c.pdv_id, pdv_name: pdvNames.get(String(c.pdv_id)) || null } : { pdv_name: pdvNames.get(String(c.pdv_id)) || '' }),
+              pdvs: 1, routes: 0, executed: 0, promoters_count: 0, promoters: '',
+              damages: 0, stockouts: 0, expiries: 0, next_expiry_date: null,
+              next_expiry_qty_store: 0, next_expiry_qty_stock: 0, next_expiry_total: 0,
+            });
+          }
+        }
+      }
+
+      const totals = new Map();
+      for (const [key, v] of perPdv) {
+        const [pid, pdv] = key.split('|');
+        const k = rowKey(pid, pdv || null);
+        const t = totals.get(k) || { store: 0, stock: 0 };
+        t.store += v.store; t.stock += v.stock;
+        totals.set(k, t);
+      }
+      rows.forEach((row) => {
+        const t = totals.get(rowKey(row.product_id, row.pdv_id)) || { store: 0, stock: 0 };
+        row.stock_store = t.store;
+        row.stock_stock = t.stock;
+        row.stock_total = t.store + t.stock;
+      });
+    } catch (error) {
+      logInfo('merch-analytics.report.product.stock-count-fallback', { error: error.message });
+      rows.forEach((row) => {
+        row.stock_total = (Number(row.stock_store) || 0) + (Number(row.stock_stock) || 0);
+      });
+    }
+
 
     const extraSelect = groupPdv ? ', r.pdv_id' : '';
     const extraGroup = groupPdv ? ', r.pdv_id' : '';

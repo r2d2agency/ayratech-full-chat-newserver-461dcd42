@@ -115,7 +115,7 @@ const COLUMN_LABELS: Record<string, Record<string, string>> = {
   produto: {
     brand_name: 'Marca', pdv_name: 'PDV', product_name: 'Produto', sku: 'SKU', promoters: 'Promotores', promoters_count: 'Qtd. Promotores',
     pdvs: 'PDVs', routes: 'Rotas', executed: 'Executados',
-    stock_store: 'Estoque Loja', stock_stock: 'Estoque Depósito',
+    stock_store: 'Estoque Loja', stock_stock: 'Estoque Depósito', stock_total: 'Total',
     damages: 'Avarias', stockouts: 'Rupturas', expiries: 'Validade (registros)',
     next_expiry_date: 'Validade + Próxima', next_expiry_qty_store: 'Qtd. Frente',
     next_expiry_qty_stock: 'Qtd. Estoque', next_expiry_total: 'Total na Validade',
@@ -1029,6 +1029,7 @@ function ProdutoTab({ filters, groupPdv, onGroupPdvChange }: { filters: any; gro
                 <TableHead className="text-center">Executados</TableHead>
                 <TableHead className="text-center">Estoque Loja</TableHead>
                 <TableHead className="text-center">Estoque Depósito</TableHead>
+                <TableHead className="text-center">Total</TableHead>
                 <TableHead className="text-center">Avarias</TableHead>
                 <TableHead className="text-center">Rupturas</TableHead>
                 <TableHead className="text-center">Validade (registros)</TableHead>
@@ -1066,6 +1067,7 @@ function ProdutoTab({ filters, groupPdv, onGroupPdvChange }: { filters: any; gro
                   <TableCell className="text-center">{r.executed}</TableCell>
                   <TableCell className="text-center">{r.stock_store}</TableCell>
                   <TableCell className="text-center">{r.stock_stock}</TableCell>
+                  <TableCell className="text-center font-medium">{r.stock_total ?? (Number(r.stock_store || 0) + Number(r.stock_stock || 0))}</TableCell>
                   <TableCell className="text-center">{parseInt(r.damages) > 0 ? <Badge variant="destructive">{r.damages}</Badge> : '0'}</TableCell>
                   <TableCell className="text-center">{parseInt(r.stockouts) > 0 ? <Badge variant="destructive">{r.stockouts}</Badge> : '0'}</TableCell>
                   <TableCell className="text-center">{parseInt(r.expiries) > 0 ? <Badge variant="secondary">{r.expiries}</Badge> : '0'}</TableCell>
@@ -1081,7 +1083,7 @@ function ProdutoTab({ filters, groupPdv, onGroupPdvChange }: { filters: any; gro
                   <TableCell className="text-center font-medium">{r.next_expiry_total ?? 0}</TableCell>
                 </TableRow>
               ))}
-              {rows.length === 0 && <TableRow><TableCell colSpan={groupPdv ? 16 : 15} className="text-center py-8 text-muted-foreground">Sem dados</TableCell></TableRow>}
+              {rows.length === 0 && <TableRow><TableCell colSpan={groupPdv ? 17 : 16} className="text-center py-8 text-muted-foreground">Sem dados</TableCell></TableRow>}
 
             </TableBody>
           </Table>
