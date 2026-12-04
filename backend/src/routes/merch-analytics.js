@@ -12,6 +12,22 @@ async function getOrgInfo(userId) {
   return r.rows[0];
 }
 
+// Portal do cliente: cada relatório só é liberado se a marca permitir
+// (Marcas > Permissões de Visualização do Cliente). Bloqueia quando TODAS as
+// permissões indicadas estão desligadas. Usuário interno passa direto.
+async function portalDenied(orgInfo, keys) {
+  if (!orgInfo?.brand_id) return false;
+  try {
+    const r = await query('SELECT * FROM merch_brands WHERE id=$1 AND organization_id=$2 LIMIT 1', [orgInfo.brand_id, orgInfo.organization_id]);
+    const b = r.rows[0];
+    if (!b) return false;
+    return keys.every((k) => b[k] === false);
+  } catch {
+    return false;
+  }
+}
+const DENIED = { error: 'Relatório não liberado para este acesso', error_code: 'PORTAL_REPORT_HIDDEN' };
+
 // ===== Marca em rotas multi-marca =====
 // Rota de uma marca: merch_routes.brand_id. Rota com várias marcas: brand_id nulo e
 // as marcas em route_brands; produtos e fotos apontam a marca por route_brand_id.
@@ -337,6 +353,7 @@ router.get('/report/pdv', async (req, res) => {
   try {
     const orgInfo = await getOrgInfo(req.userId);
     if (!orgInfo?.organization_id) return res.status(403).json({ error: 'Sem organização' });
+    if (await portalDenied(orgInfo, ["show_pdv_report"])) return res.status(403).json(DENIED);
     const orgId = orgInfo.organization_id;
     let { date_from, date_to, pdv_id, brand_id, promoter_id } = req.query;
     if (orgInfo.brand_id) brand_id = orgInfo.brand_id;
@@ -475,6 +492,7 @@ router.get('/report/promoter', async (req, res) => {
   try {
     const orgInfo = await getOrgInfo(req.userId);
     if (!orgInfo?.organization_id) return res.status(403).json({ error: 'Sem organização' });
+    if (await portalDenied(orgInfo, ["show_promoter_report"])) return res.status(403).json(DENIED);
     const orgId = orgInfo.organization_id;
     const { date_from, date_to, promoter_id } = req.query;
     const locked = withBrandLock(req.query, orgInfo);
@@ -551,6 +569,7 @@ router.get('/report/product', authenticate, async (req, res) => {
   try {
     const orgInfo = await getOrgInfo(req.userId);
     if (!orgInfo?.organization_id) return res.status(403).json({ error: 'Sem organização' });
+    if (await portalDenied(orgInfo, ["show_product_report","show_damages","show_stockouts"])) return res.status(403).json(DENIED);
     const orgId = orgInfo.organization_id;
     const { product_id } = req.query;
     const groupPdv = ['1', 'true', 'yes'].includes(String(req.query.group_pdv || '').toLowerCase());
@@ -824,6 +843,7 @@ router.get('/report/category', authenticate, async (req, res) => {
     const orgInfo = await getOrgInfo(req.userId);
     const orgId = orgInfo?.organization_id;
     if (!orgId) return res.status(403).json({ error: 'Sem organização' });
+    if (await portalDenied(orgInfo, ["show_category_report"])) return res.status(403).json(DENIED);
     const { date_from, date_to } = req.query;
     const locked = withBrandLock(req.query, orgInfo);
     const params = [orgId];
@@ -868,6 +888,7 @@ router.get('/report/stockouts', async (req, res) => {
     const orgInfo = await getOrgInfo(req.userId);
     const orgId = orgInfo?.organization_id;
     if (!orgId) return res.status(403).json({ error: 'Sem organização' });
+    if (await portalDenied(orgInfo, ["show_stockouts"])) return res.status(403).json(DENIED);
     
     const params = [orgId];
     const { filters, brandRef: bx } = buildRouteFiltersFromQuery(withBrandLock(req.query, orgInfo), params, 2);
@@ -1062,6 +1083,7 @@ router.get('/inactivity/report', authenticate, async (req, res) => {
     const orgInfo = await getOrgInfo(req.userId);
     const orgId = orgInfo?.organization_id;
     if (!orgId) return res.status(403).json({ error: 'Sem organização' });
+    if (orgInfo.brand_id) return res.status(403).json(DENIED);
 
     let { brand_id } = req.query;
     if (orgInfo.brand_id) brand_id = orgInfo.brand_id;
@@ -1164,6 +1186,7 @@ router.get('/analytical', async (req, res) => {
     const orgInfo = await getOrgInfo(req.userId);
     const orgId = orgInfo?.organization_id;
     if (!orgId) return res.status(403).json({ error: 'Sem organização' });
+    if (await portalDenied(orgInfo, ["show_analytics"])) return res.status(403).json(DENIED);
 
     const params = [orgId];
     const { filters, brandRef: bx } = buildRouteFiltersFromQuery(withBrandLock(req.query, orgInfo), params, 2);

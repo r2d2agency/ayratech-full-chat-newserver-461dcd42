@@ -47,7 +47,11 @@ const emptyBrand = {
   show_damages: true,
   show_stockouts: true,
   show_dashboard: true,
-  show_analytics: true
+  show_analytics: true,
+  show_pdv_report: true,
+  show_promoter_report: true,
+  show_product_report: true,
+  show_category_report: true
 };
 
 export default function MerchMarcas() {
@@ -402,8 +406,24 @@ export default function MerchMarcas() {
                   <Checkbox id="show_analytics" checked={form.show_analytics !== false} onCheckedChange={(v) => set('show_analytics', v)} />
                   <Label htmlFor="show_analytics" className="text-xs cursor-pointer">Ver Analítico</Label>
                 </div>
+                <div className="flex items-center space-x-2">
+                  <Checkbox id="show_pdv_report" checked={form.show_pdv_report !== false} onCheckedChange={(v) => set('show_pdv_report', v)} />
+                  <Label htmlFor="show_pdv_report" className="text-xs cursor-pointer">Ver Relatório por PDV</Label>
+                </div>
+                <div className="flex items-center space-x-2">
+                  <Checkbox id="show_promoter_report" checked={form.show_promoter_report !== false} onCheckedChange={(v) => set('show_promoter_report', v)} />
+                  <Label htmlFor="show_promoter_report" className="text-xs cursor-pointer">Ver Relatório por Promotor</Label>
+                </div>
+                <div className="flex items-center space-x-2">
+                  <Checkbox id="show_product_report" checked={form.show_product_report !== false} onCheckedChange={(v) => set('show_product_report', v)} />
+                  <Label htmlFor="show_product_report" className="text-xs cursor-pointer">Ver Relatório por Produto</Label>
+                </div>
+                <div className="flex items-center space-x-2">
+                  <Checkbox id="show_category_report" checked={form.show_category_report !== false} onCheckedChange={(v) => set('show_category_report', v)} />
+                  <Label htmlFor="show_category_report" className="text-xs cursor-pointer">Ver Relatório por Categoria</Label>
+                </div>
               </div>
-              <p className="text-[10px] text-muted-foreground italic">Estas permissões afetam o que os usuários vinculados a esta marca poderão ver em seu dashboard exclusivo.</p>
+              <p className="text-[10px] text-muted-foreground italic">Estas permissões definem o que os usuários vinculados a esta marca veem no Portal do Cliente: cada item desmarcado esconde a aba correspondente e bloqueia os dados no servidor. "Ver Avarias" e "Ver Rupturas" controlam a aba Avarias/Rupturas.</p>
             </div>
 
             <div className="col-span-full space-y-2"><Label>Descrição</Label><Textarea value={form.description} onChange={e => set('description', e.target.value)} rows={2} /></div>

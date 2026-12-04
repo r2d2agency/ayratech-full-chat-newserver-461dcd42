@@ -437,6 +437,23 @@ export default function MerchRelatorios() {
   // Abas Dashboard e Analítico: o cliente só vê se a marca liberar (Marcas > Permissões).
   const dashboardEnabled = !lockedBrandId || brandRecord?.show_dashboard !== false;
   const analyticsEnabled = !lockedBrandId || brandRecord?.show_analytics !== false;
+  // Demais abas do portal: cada uma com a sua permissão na marca.
+  // Enquanto a marca carrega, nada aparece para o cliente (evita piscar abas bloqueadas).
+  const allow = (flag: string) => !lockedBrandId || (!!brandRecord && brandRecord[flag] !== false);
+  const pdvEnabled = allow('show_pdv_report');
+  const promoterEnabled = allow('show_promoter_report');
+  const productEnabled = allow('show_product_report');
+  const categoryEnabled = allow('show_category_report');
+  const avariasEnabled = !lockedBrandId || (!!brandRecord && (brandRecord.show_damages !== false || brandRecord.show_stockouts !== false));
+  const portalTabs: [string, boolean][] = [
+    ['dashboard', dashboardEnabled && (!lockedBrandId || !!brandRecord)],
+    ['analitico', analyticsEnabled && (!lockedBrandId || !!brandRecord)],
+    ['pdv', pdvEnabled], ['marca', !lockedBrandId], ['promotor', promoterEnabled],
+    ['produto', productEnabled], ['categoria', categoryEnabled], ['fotos', photosEnabled && (!lockedBrandId || !!brandRecord)],
+    ['inatividade', !lockedBrandId], ['avarias', avariasEnabled],
+  ];
+  const tabAllowed = (t: string) => portalTabs.some(([k, ok]) => k === t && ok);
+  const firstAllowedTab = portalTabs.find(([, ok]) => ok)?.[0] || null;
   const { data: employees = [] } = useEmployees({ brand_id: lockedBrandId || undefined });
   const { data: pdvs = [] } = useQuery({ queryKey: ['rh-pdvs-list'], queryFn: () => api<any[]>('/api/promotor/rh/pdvs') });
   const cities = useMemo(() => {
@@ -447,10 +464,9 @@ export default function MerchRelatorios() {
 
   // Se a aba aberta foi escondida para o cliente, vai para a primeira disponível.
   useEffect(() => {
-    if ((tab === 'dashboard' && !dashboardEnabled) || (tab === 'analitico' && !analyticsEnabled)) {
-      setTab(dashboardEnabled ? 'dashboard' : analyticsEnabled ? 'analitico' : 'pdv');
-    }
-  }, [tab, dashboardEnabled, analyticsEnabled]);
+    if (!tabAllowed(tab) && firstAllowedTab) setTab(firstAllowedTab);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, firstAllowedTab, brandRecord]);
   const { data: inactivityConfig } = useMerchInactivityConfig();
 
   const dateRange = useMemo(() => {
@@ -605,50 +621,57 @@ export default function MerchRelatorios() {
         {/* Tabs */}
         <Tabs value={tab} onValueChange={setTab}>
           <TabsList className="flex-wrap h-auto gap-1">
-            {dashboardEnabled && (
+            {tabAllowed('dashboard') && (
             <TabsTrigger value="dashboard"><Target className="h-4 w-4 mr-1" />Dashboard</TabsTrigger>
             )}
-            {analyticsEnabled && (
+            {tabAllowed('analitico') && (
             <TabsTrigger value="analitico"><FileText className="h-4 w-4 mr-1" />Analítico</TabsTrigger>
             )}
-            <TabsTrigger value="pdv"><Store className="h-4 w-4 mr-1" />PDV</TabsTrigger>
+            {tabAllowed('pdv') && <TabsTrigger value="pdv"><Store className="h-4 w-4 mr-1" />PDV</TabsTrigger>}
             {!lockedBrandId && (
             <TabsTrigger value="marca"><Building2 className="h-4 w-4 mr-1" />Marca</TabsTrigger>
             )}
-            <TabsTrigger value="promotor"><User className="h-4 w-4 mr-1" />Promotor</TabsTrigger>
-            <TabsTrigger value="produto"><Package className="h-4 w-4 mr-1" />Produto</TabsTrigger>
-            <TabsTrigger value="categoria"><Layers className="h-4 w-4 mr-1" />Categoria</TabsTrigger>
-            {photosEnabled && (
+            {tabAllowed('promotor') && <TabsTrigger value="promotor"><User className="h-4 w-4 mr-1" />Promotor</TabsTrigger>}
+            {tabAllowed('produto') && <TabsTrigger value="produto"><Package className="h-4 w-4 mr-1" />Produto</TabsTrigger>}
+            {tabAllowed('categoria') && <TabsTrigger value="categoria"><Layers className="h-4 w-4 mr-1" />Categoria</TabsTrigger>}
+            {tabAllowed('fotos') && (
             <TabsTrigger value="fotos"><Camera className="h-4 w-4 mr-1" />Fotos</TabsTrigger>
             )}
             {!lockedBrandId && (
             <TabsTrigger value="inatividade"><TimerReset className="h-4 w-4 mr-1" />Inatividade</TabsTrigger>
             )}
-            <TabsTrigger value="avarias"><AlertTriangle className="h-4 w-4 mr-1" />Avarias/Rupturas</TabsTrigger>
+            {tabAllowed('avarias') && <TabsTrigger value="avarias"><AlertTriangle className="h-4 w-4 mr-1" />Avarias/Rupturas</TabsTrigger>}
           </TabsList>
-
-          {dashboardEnabled && (
-          <TabsContent value="dashboard"><DashboardTab filters={filters} onNavigate={setTab} showFotos={photosEnabled} /></TabsContent>
+          {lockedBrandId && brandRecord && !firstAllowedTab && (
+            <Card><CardContent className="py-12 text-center text-muted-foreground">
+              Nenhum relatório liberado para este acesso. Fale com o seu contato na agência.
+            </CardContent></Card>
           )}
-          {analyticsEnabled && (
+
+          {tabAllowed('dashboard') && (
+          <TabsContent value="dashboard"><DashboardTab filters={filters} onNavigate={(t) => { if (tabAllowed(t)) setTab(t); }} showFotos={tabAllowed('fotos')} /></TabsContent>
+          )}
+          {tabAllowed('analitico') && (
           <TabsContent value="analitico"><AnaliticoTab filters={filters} /></TabsContent>
           )}
-          <TabsContent value="pdv"><PDVTab filters={filters} /></TabsContent>
+          {tabAllowed('pdv') && <TabsContent value="pdv"><PDVTab filters={filters} /></TabsContent>}
           {!lockedBrandId && (
           <TabsContent value="marca"><MarcaTab filters={filters} /></TabsContent>
           )}
-          <TabsContent value="promotor"><PromotorTab filters={filters} /></TabsContent>
+          {tabAllowed('promotor') && <TabsContent value="promotor"><PromotorTab filters={filters} /></TabsContent>}
+          {tabAllowed('produto') && (
           <TabsContent value="produto">
             <ProdutoTab filters={filters} groupPdv={groupPdv} onGroupPdvChange={setGroupPdv} />
           </TabsContent>
-          <TabsContent value="categoria"><CategoriaTab filters={filters} /></TabsContent>
-          {photosEnabled && (
+          )}
+          {tabAllowed('categoria') && <TabsContent value="categoria"><CategoriaTab filters={filters} /></TabsContent>}
+          {tabAllowed('fotos') && (
           <TabsContent value="fotos"><FotosTab filters={filters} /></TabsContent>
           )}
           {!lockedBrandId && (
           <TabsContent value="inatividade"><InatividadeTab filters={filters} onOpenConfig={() => setConfigOpen(true)} /></TabsContent>
           )}
-          <TabsContent value="avarias"><AvariasTab filters={filters} /></TabsContent>
+          {tabAllowed('avarias') && <TabsContent value="avarias"><AvariasTab filters={filters} /></TabsContent>}
         </Tabs>
       </div>
       <Dialog open={configOpen} onOpenChange={setConfigOpen}>

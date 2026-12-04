@@ -27,6 +27,10 @@ export interface Brand {
   show_stockouts?: boolean;
   show_dashboard?: boolean;
   show_analytics?: boolean;
+  show_pdv_report?: boolean;
+  show_promoter_report?: boolean;
+  show_product_report?: boolean;
+  show_category_report?: boolean;
   created_at?: string;
 }
 
