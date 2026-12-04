@@ -68,6 +68,27 @@ export function hasCheckinForSlot(visits: any[] | undefined, route: any): boolea
   return visits.some((v) => v.checkin_at && isVisitOfSlot(v, route));
 }
 
+/**
+ * A rota já tem check-in?
+ *
+ * Vale o que está na própria rota (servidor ou ação local). A visita do PDV no
+ * mesmo horário só conta quando a rota é a ÚNICA daquele PDV+horário no dia:
+ * com a loja cadastrada mais de uma vez no mesmo horário, o check-in de uma
+ * rota não pode marcar as outras sem o promotor fazer o check-in nelas.
+ */
+export function routeHasCheckin(route: any, visits: any[] | undefined, dayRoutes: any[] | undefined): boolean {
+  if (!route) return false;
+  if (route.checkin_at || route.status === 'in_progress' || route.status === 'completed') return true;
+  if (!hasCheckinForSlot(visits, route)) return false;
+  const slot = routeSlotKey(route);
+  const hasTwin = (dayRoutes || []).some((o: any) =>
+    o && String(o.id) !== String(route.id)
+    && String(o.pdv_id) === String(route.pdv_id)
+    && String(o.visit_date || '').slice(0, 10) === String(route.visit_date || '').slice(0, 10)
+    && routeSlotKey(o) === slot);
+  return !hasTwin;
+}
+
 /** Existe visita ABERTA (sem checkout) para o PDV e o slot da rota? */
 export function hasOpenVisitForSlot(visits: any[] | undefined, route: any): boolean {
   if (!visits?.length) return false;

@@ -3746,33 +3746,46 @@ async function refreshRouteProgress(routeId, routeBrandId = null, refreshAllBran
 // visita do PDV como check-in válido; o painel, porém, lê só `merch_routes.status`.
 // Aqui usamos exatamente as mesmas provas aceitas pela guarda para alinhar o status.
 let reconcileExecutedRoutesReady = null;
-async function reconcileExecutedRoutes(orgId, dateFrom = null, dateTo = null, routeId = null) {
+export async function reconcileExecutedRoutes(orgId, dateFrom = null, dateTo = null, routeId = null) {
   if (!orgId) return;
   reconcileExecutedRoutesReady = reconcileExecutedRoutesReady || (async () => {
-    const [visits, photos, categories, products, stockCounts] = await Promise.all([
+    const [visits, photos, categories, products, stockCounts, visitRoutes] = await Promise.all([
       hasTable('pdv_visits').catch(() => false),
       hasTable('route_photos').catch(() => false),
       hasTable('merch_execution_categories').catch(() => false),
       hasTable('route_product_executions').catch(() => false),
       hasTable('stock_count_executions').catch(() => false),
+      hasTable('pdv_visit_routes').catch(() => false),
     ]);
-    return { visits, photos, categories, products, stockCounts };
+    return { visits, photos, categories, products, stockCounts, visitRoutes };
   })();
   const tables = await reconcileExecutedRoutesReady;
 
   const checks = [];
+  // A visita só prova o check-in DESTA rota quando está ligada a ela
+  // (pdv_visit_routes) ou quando a rota é a única do PDV naquele horário.
+  // Sem isso, a loja cadastrada mais de uma vez no dia (mesmo horário, ou sem
+  // horário) recebia check-in sozinha ao ser aberta.
+  const sameSlotTwin = `EXISTS (
+      SELECT 1 FROM merch_routes o
+       WHERE o.id <> r.id AND o.promoter_id = r.promoter_id AND o.pdv_id = r.pdv_id
+         AND o.visit_date = r.visit_date
+         AND COALESCE(o.window_start, o.scheduled_time, '00:00'::time) = COALESCE(r.window_start, r.scheduled_time, '00:00'::time)
+         AND COALESCE(o.status, '') NOT IN ('cancelled')
+    )`;
   if (tables.visits) {
-    checks.push(`EXISTS (
+    const linked = tables.visitRoutes
+      ? `EXISTS (SELECT 1 FROM pdv_visit_routes pvr JOIN pdv_visits lv ON lv.id = pvr.visit_id
+                  WHERE pvr.route_id = r.id AND lv.checkin_at IS NOT NULL)`
+      : 'false';
+    checks.push(`(${linked} OR (NOT ${sameSlotTwin} AND EXISTS (
       SELECT 1 FROM pdv_visits v
        WHERE v.promoter_id = r.promoter_id
          AND v.pdv_id = r.pdv_id
          AND v.visit_date = r.visit_date
          AND v.checkin_at IS NOT NULL
-         AND (
-           COALESCE(r.window_start, r.scheduled_time, '00:00'::time) = '00:00'::time
-           OR v.slot_time = COALESCE(r.window_start, r.scheduled_time, '00:00'::time)
-         )
-    )`);
+         AND v.slot_time = COALESCE(r.window_start, r.scheduled_time, '00:00'::time)
+    )))`);
   }
   if (tables.photos) {
     checks.push(`EXISTS (
@@ -3821,8 +3834,7 @@ async function reconcileExecutedRoutes(orgId, dateFrom = null, dateTo = null, ro
         SELECT MIN(v.checkin_at) FROM pdv_visits v
          WHERE v.promoter_id = r.promoter_id AND v.pdv_id = r.pdv_id AND v.visit_date = r.visit_date
            AND v.checkin_at IS NOT NULL
-           AND (COALESCE(r.window_start, r.scheduled_time, '00:00'::time) = '00:00'::time
-                OR v.slot_time = COALESCE(r.window_start, r.scheduled_time, '00:00'::time))
+           AND v.slot_time = COALESCE(r.window_start, r.scheduled_time, '00:00'::time)
       ), NOW())`
     : `COALESCE(r.checkin_at, NOW())`;
 

@@ -41,7 +41,7 @@ import { logger } from "@/lib/logger";
 import { SyncStatusIndicator } from "@/components/promotor/SyncStatusIndicator";
 import { StockCountCard } from "@/components/promotor/StockCountCard";
 import { useRouteStockCount } from "@/hooks/use-stock-count";
-import { routeSlotKey, visitSlotKey, hasCheckinForSlot, evaluateCheckinWindow, currentSaoPauloMinutes } from "@/lib/route-slot";
+import { routeSlotKey, visitSlotKey, routeHasCheckin, evaluateCheckinWindow, currentSaoPauloMinutes } from "@/lib/route-slot";
 
 // ===== Photo capture with Approve/Reject preview =====
 function PhotoApprovalCapture({
@@ -989,7 +989,9 @@ export default function PromotorRota() {
       const homeVisits = Array.isArray(home?.pdv_visits) ? home.pdv_visits : [];
       // O check-in vale por SLOT: a visita das 07:00 não é a das 13:00, mesmo
       // no mesmo PDV.
-      const alreadyCheckedInAtHome = hasCheckinForSlot(homeVisits, route);
+      const homeRoutes = Array.isArray(home?.today_routes) ? home.today_routes : [];
+      const homeCopy = homeRoutes.find((r: any) => String(r.id) === String(route.id));
+      const alreadyCheckedInAtHome = routeHasCheckin(homeCopy || route, homeVisits, homeRoutes);
       if (alreadyCheckedInAtHome && route.pdv_id) {
         setCheckinSubmitted(true);
         return;
@@ -1874,7 +1876,9 @@ export default function PromotorRota() {
       // `pdv_visits` (snake_case) é a chave real do payload; `pdvVisits` nunca
       // existiu. E a visita precisa ser do MESMO SLOT da rota.
       const homeVisits = Array.isArray(home?.pdv_visits) ? home.pdv_visits : [];
-      if (hasCheckinForSlot(homeVisits, route)) return false;
+      const homeRoutes = Array.isArray(home?.today_routes) ? home.today_routes : [];
+      const homeCopy = homeRoutes.find((r: any) => String(r.id) === String(route.id));
+      if (routeHasCheckin(homeCopy || route, homeVisits, homeRoutes)) return false;
     } catch {}
     return true;
   }, [route, checkinSubmitted, qc]);

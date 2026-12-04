@@ -37,7 +37,7 @@ import { cn } from "@/lib/utils";
 import { evaluatePunchGate, usePunchCheckinConfig } from "@/lib/punch-gate";
 import { isTerminalCall } from "@/lib/offline-queue-rules";
 import { SyncStatusIndicator } from "@/components/promotor/SyncStatusIndicator";
-import { routeSlotKey, hasCheckinForSlot, hasCheckoutForSlot, visitSlotKey, hhmmToMinutes, evaluateCheckinWindow, currentSaoPauloMinutes } from "@/lib/route-slot";
+import { routeSlotKey, routeHasCheckin, hasCheckoutForSlot, visitSlotKey, hhmmToMinutes, evaluateCheckinWindow, currentSaoPauloMinutes } from "@/lib/route-slot";
 import { routeDisplayStatus } from "@/lib/route-status";
 
 
@@ -403,7 +403,7 @@ export default function PromotorHome() {
   }, [todayRoutes, availablePdvs, dailyAssignment, currentPos, reportBlockedAttempt]);
 
   // PDV Check-in handler
-  const handlePdvCheckin = useCallback(async (pdvId: string, photoOverride?: string) => {
+  const handlePdvCheckin = useCallback(async (pdvId: string, photoOverride?: string, preferredRouteId?: string) => {
     const effectivePhoto = photoOverride || pdvCheckinPhoto;
     if (pdvCheckinRunningRef.current) return;
     if (!effectivePhoto) {
@@ -447,7 +447,10 @@ export default function PromotorHome() {
         if (opensAt === null || closesAt === null) return true;
         return nowMinutes >= opensAt && nowMinutes <= closesAt;
       };
+      // A rota que o promotor tocou vem primeiro: com a loja repetida no
+      // mesmo horário, o check-in vale só para ela.
       const routeForPdv =
+        (preferredRouteId ? eligibleForPdv.find((r: any) => String(r.id) === String(preferredRouteId)) : undefined) ||
         eligibleForPdv.find(inWindow) ||
         eligibleForPdv[0];
       if (!routeForPdv?.id) {
@@ -1331,7 +1334,7 @@ export default function PromotorHome() {
             {!activeRoute && nextRoute && (
               <Card className="border-primary/30 bg-primary/5 cursor-pointer active:scale-[0.98]"
                 onClick={async () => {
-                  const hasCheckin = hasCheckinForSlot(pdvVisits, nextRoute);
+                  const hasCheckin = routeHasCheckin(nextRoute, pdvVisits, todayRoutes);
                   if (!hasCheckin) {
                     if (checkWindowBeforeCheckin(nextRoute)) return;
                     try {
@@ -1376,7 +1379,7 @@ export default function PromotorHome() {
                     <span className="flex items-center gap-1"><Package className="h-3 w-3" />{nextRoute.product_count || 0} itens</span>
                   </div>
                   <Button className="w-full mt-3" size="sm" variant="outline">
-                    {hasCheckinForSlot(pdvVisits, nextRoute) ? (
+                    {routeHasCheckin(nextRoute, pdvVisits, todayRoutes) ? (
                       <><PlayCircle className="h-4 w-4 mr-2" /> Iniciar Rota</>
                     ) : (
                       <><MapPin className="h-4 w-4 mr-2" /> Fazer Check-in na Loja</>
@@ -1405,7 +1408,7 @@ export default function PromotorHome() {
                       onClick={async () => {
                         if (r.status === 'cancelled' || r.status === 'not_done') return;
                         
-                        const hasCheckin = hasCheckinForSlot(pdvVisits, r);
+                        const hasCheckin = routeHasCheckin(r, pdvVisits, todayRoutes);
                         if (!hasCheckin) {
                           if (checkWindowBeforeCheckin(r)) return;
                           try {
@@ -1936,7 +1939,7 @@ export default function PromotorHome() {
                 <CameraCapture
                   onCapture={(url) => {
                     setPdvCheckinPhoto(url);
-                    if (actionPdv?.pdv_id) setTimeout(() => { void handlePdvCheckin(actionPdv.pdv_id, url); }, 0);
+                    if (actionPdv?.pdv_id) setTimeout(() => { void handlePdvCheckin(actionPdv.pdv_id, url, actionPdv.route_id); }, 0);
                   }}
                   watermark={{ pdvName: actionPdv?.pdv_name || '', brandName: '', promotorName: employee?.full_name, photoType: 'Check-in PDV' }}
                   customTokenGetter={() => localStorage.getItem('promotor_token')}
