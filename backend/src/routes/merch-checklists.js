@@ -105,6 +105,8 @@ router.post('/', async (req, res) => {
        c.min_category_photos_before, c.min_category_photos_after,
        c.stock_count_frequency, c.validity_check_frequency]
     );
+    // Novo checklist ativo: rotas da marca com checklist desativado passam a usá-lo
+    if (r.rows[0]?.id) await resyncChecklistOnFutureRoutes(r.rows[0].id).catch(() => {});
     res.json(r.rows[0]);
   } catch (e) {
     logError('create checklist', e);
@@ -145,7 +147,13 @@ router.put('/:id', async (req, res) => {
 // Delete checklist
 router.delete('/:id', async (req, res) => {
   try {
-    await query('DELETE FROM brand_checklists WHERE id=$1 AND organization_id=$2', [req.params.id, req.orgId]);
+    const del = await query('DELETE FROM brand_checklists WHERE id=$1 AND organization_id=$2 RETURNING brand_id', [req.params.id, req.orgId]);
+    // Rotas que usavam o checklist excluído passam a seguir o checklist ativo da marca
+    const brandId = del.rows[0]?.brand_id;
+    if (brandId) {
+      const act = await query('SELECT id FROM brand_checklists WHERE brand_id=$1 AND organization_id=$2 AND active=true ORDER BY created_at DESC LIMIT 1', [brandId, req.orgId]).catch(() => ({ rows: [] }));
+      if (act.rows[0]?.id) await resyncChecklistOnFutureRoutes(act.rows[0].id).catch(() => {});
+    }
     res.json({ ok: true });
   } catch (e) {
     res.status(500).json({ error: e.message });

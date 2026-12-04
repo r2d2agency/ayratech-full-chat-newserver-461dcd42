@@ -169,15 +169,27 @@ function mergePhotoModes(modes) {
 }
 
 // Mescla N checklists num objeto efetivo (união das exigências)
-async function computeMergedChecklist(checklistIds, q = query) {
-  const ids = [...new Set((checklistIds || []).filter(Boolean))];
-  if (ids.length === 0) return null;
+async function computeMergedChecklist(checklistIds, q = query, opts = {}) {
+  let ids = [...new Set((checklistIds || []).filter(Boolean))];
   let rows = [];
   try {
-    const r = await q(`SELECT * FROM brand_checklists WHERE id = ANY($1::uuid[])`, [ids]);
-    rows = r.rows;
+    if (ids.length > 0) {
+      const r = await q(`SELECT * FROM brand_checklists WHERE id = ANY($1::uuid[])`, [ids]);
+      // Checklist desativado (ou excluído) não vale mais: a rota segue o checklist ATIVO.
+      rows = r.rows.filter((row) => row.active !== false);
+    }
+    if (rows.length === 0 && opts.brandId) {
+      const r = await q(
+        `SELECT * FROM brand_checklists WHERE brand_id = $1 AND active = true
+           AND ($2::uuid IS NULL OR organization_id = $2)
+         ORDER BY created_at DESC NULLS LAST LIMIT 1`,
+        [opts.brandId, opts.orgId || null]
+      );
+      rows = r.rows;
+    }
   } catch (e) { return null; }
   if (rows.length === 0) return null;
+  ids = rows.map((r) => r.id);
 
   const anyTrue = (field, def = false) => rows.some((r) => (r[field] === undefined || r[field] === null ? def : r[field]) === true);
   const maxInt = (rowSet, field, def) => rowSet.reduce((acc, r) => {
@@ -211,12 +223,13 @@ async function computeMergedChecklist(checklistIds, q = query) {
 }
 
 // Persiste o checklist efetivo mesclado numa linha de merch_routes ou route_brands
-async function persistMergedChecklist(table, rowId, checklistIds) {
+async function persistMergedChecklist(table, rowId, checklistIds, opts = {}) {
   try {
     await ensureChecklistMergeColumns();
-    const merged = await computeMergedChecklist(checklistIds);
+    const merged = await computeMergedChecklist(checklistIds, query, opts);
     if (!merged) {
-      await query(`UPDATE ${table} SET checklist_ids=NULL WHERE id=$1`, [rowId]).catch(() => {});
+      const clear = EFF_CHECKLIST_COLUMNS.map(([c]) => `${c}=NULL`).join(', ');
+      await query(`UPDATE ${table} SET checklist_ids=NULL, ${clear} WHERE id=$1`, [rowId]).catch(() => {});
       return null;
     }
     const cols = EFF_CHECKLIST_COLUMNS.map(([c]) => c);
@@ -239,35 +252,81 @@ export async function resyncChecklistOnFutureRoutes(checklistId) {
   if (!checklistId) return;
   try {
     await ensureChecklistMergeColumns();
+    // Rotas que usam este checklist e, da mesma marca, rotas cujo checklist
+    // foi desativado/excluído (passam a seguir o checklist ativo).
     const routes = await query(
-      `SELECT id, checklist_ids, checklist_id FROM merch_routes
-       WHERE status NOT IN ('completed','cancelled')
-         AND visit_date >= CURRENT_DATE
-         AND (checklist_id = $1 OR checklist_ids @> to_jsonb($1::text))`,
+      `SELECT r.id, r.checklist_ids, r.checklist_id, r.brand_id, r.organization_id FROM merch_routes r
+       WHERE r.status NOT IN ('completed','cancelled')
+         AND r.visit_date >= CURRENT_DATE - 1
+         AND (r.checklist_id = $1 OR r.checklist_ids @> to_jsonb($1::text)
+              OR (r.brand_id = (SELECT brand_id FROM brand_checklists WHERE id = $1)
+                  AND (r.eff_category_photo_mode IS NOT NULL OR r.checklist_id IS NOT NULL)))`,
       [checklistId]
     ).catch(() => ({ rows: [] }));
     for (const r of routes.rows) {
       const ids = Array.isArray(r.checklist_ids) && r.checklist_ids.length ? r.checklist_ids : [r.checklist_id].filter(Boolean);
-      await persistMergedChecklist('merch_routes', r.id, ids);
+      await persistMergedChecklist('merch_routes', r.id, ids, { brandId: r.brand_id, orgId: r.organization_id });
     }
 
     const brands = await query(
-      `SELECT rb.id, rb.checklist_ids, rb.checklist_id FROM route_brands rb
+      `SELECT rb.id, rb.checklist_ids, rb.checklist_id, rb.brand_id, r.organization_id FROM route_brands rb
        JOIN merch_routes r ON r.id = rb.route_id
        WHERE r.status NOT IN ('completed','cancelled')
-         AND r.visit_date >= CURRENT_DATE
-         AND (rb.checklist_id = $1 OR rb.checklist_ids @> to_jsonb($1::text))`,
+         AND r.visit_date >= CURRENT_DATE - 1
+         AND (rb.checklist_id = $1 OR rb.checklist_ids @> to_jsonb($1::text)
+              OR rb.brand_id = (SELECT brand_id FROM brand_checklists WHERE id = $1))`,
       [checklistId]
     ).catch(() => ({ rows: [] }));
     for (const rb of brands.rows) {
       const ids = Array.isArray(rb.checklist_ids) && rb.checklist_ids.length ? rb.checklist_ids : [rb.checklist_id].filter(Boolean);
-      await persistMergedChecklist('route_brands', rb.id, ids);
+      await persistMergedChecklist('route_brands', rb.id, ids, { brandId: rb.brand_id, orgId: rb.organization_id });
     }
   } catch (e) {
     logWarn('resyncChecklistOnFutureRoutes.failed', { checklistId, error: e?.message });
   }
 }
 
+
+// Recalcula o checklist efetivo de uma rota ainda não concluída quando ele está
+// desatualizado (checklist alterado, desativado ou excluído depois da criação).
+// Só grava quando algo mudou.
+export async function refreshRouteChecklists(routeId) {
+  if (!routeId) return;
+  try {
+    await ensureChecklistMergeColumns();
+    const cols = EFF_CHECKLIST_COLUMNS.map(([c]) => c);
+    const same = (a, b) => (a == null ? null : String(a)) === (b == null ? null : String(b));
+    const sameIds = (a, b) => JSON.stringify([...(a || [])].map(String).sort()) === JSON.stringify([...(b || [])].map(String).sort());
+    const refreshRow = async (table, row, brandId, orgId) => {
+      const ids = Array.isArray(row.checklist_ids) && row.checklist_ids.length ? row.checklist_ids : [row.checklist_id].filter(Boolean);
+      if (ids.length === 0 && !brandId) return;
+      // Sem checklist vinculado e sem snapshot: a leitura já cai no checklist ativo.
+      if (ids.length === 0 && row.eff_category_photo_mode == null) return;
+      const merged = await computeMergedChecklist(ids, query, { brandId, orgId });
+      if (!merged) {
+        if (row.eff_category_photo_mode == null && row.checklist_ids == null) return;
+        await persistMergedChecklist(table, row.id, [], {});
+        return;
+      }
+      const changed = !sameIds(row.checklist_ids, merged.checklist_ids) || cols.some((c) => !same(row[c], merged[c]));
+      if (!changed) return;
+      await query(
+        `UPDATE ${table} SET checklist_ids=$2::jsonb, ${cols.map((c, i) => `${c}=$${i + 3}`).join(', ')} WHERE id=$1`,
+        [row.id, JSON.stringify(merged.checklist_ids), ...cols.map((c) => merged[c])]
+      );
+    };
+    const r = (await query(`SELECT * FROM merch_routes WHERE id=$1`, [routeId])).rows[0];
+    if (!r || ['completed', 'cancelled'].includes(r.status)) return;
+    await refreshRow('merch_routes', r, r.brand_id, r.organization_id);
+    const rbs = await query(`SELECT * FROM route_brands WHERE route_id=$1`, [routeId]).catch(() => ({ rows: [] }));
+    for (const rb of rbs.rows) {
+      if (rb.status === 'completed') continue;
+      await refreshRow('route_brands', rb, rb.brand_id, r.organization_id);
+    }
+  } catch (e) {
+    logWarn('refreshRouteChecklists.failed', { routeId, error: e?.message });
+  }
+}
 
 // Marca has_stock_count também quando o CHECKLIST da rota (ou de qualquer marca da
 // rota) exige contagem de saldo — não só quando existe regra em stock_count_rules.
@@ -4000,6 +4059,7 @@ router.get('/promotor/agenda', promotorAuth, async (req, res) => {
 // Promotor: Route detail with products
 router.get('/promotor/routes/:id', promotorAuth, async (req, res) => {
   try {
+    await refreshRouteChecklists(req.params.id);
     try {
       const meta = await query('SELECT organization_id, visit_date::text AS visit_date FROM merch_routes WHERE id=$1', [req.params.id]);
       if (meta.rows.length) {
