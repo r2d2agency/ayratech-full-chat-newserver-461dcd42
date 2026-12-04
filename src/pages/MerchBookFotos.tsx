@@ -13,7 +13,6 @@ import { useAuth } from "@/contexts/AuthContext";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { useBrands, useCategories } from "@/hooks/use-merchandising";
 import { usePDVs } from "@/hooks/use-promotor";
-import { usePromoters } from "@/hooks/use-access-control";
 import { useEmployees } from "@/hooks/use-rh";
 import { useRedes } from "@/hooks/use-price-research";
 import { resolveMediaUrl } from "@/lib/media";
@@ -113,7 +112,6 @@ export default function MerchBookFotos() {
 
   const { data: brands = [] } = useBrands();
   const { data: pdvs = [] } = usePDVs();
-  const { data: promoters = [] } = usePromoters();
   const { data: categories = [] } = useCategories();
   const { data: redes = [] } = useRedes();
 
@@ -125,6 +123,16 @@ export default function MerchBookFotos() {
     return (arr as any[])
       .filter((e: any) => e?.id && (e.worker_profile === 'supervisor' || e.worker_profile === 'administrativo'))
       .map((e: any) => ({ id: e.id, name: e.full_name || e.name }));
+  }, [supervisorQuery.data]);
+
+  // As fotos guardam o id do colaborador (employees), então a lista vem do RH,
+  // não do controle de acesso (lá os promotores de agência têm outro id).
+  const promoters = useMemo(() => {
+    const arr = Array.isArray(supervisorQuery.data) ? supervisorQuery.data : [];
+    return (arr as any[])
+      .filter((e: any) => e?.id && (e.full_name || e.name))
+      .map((e: any) => ({ id: e.id, name: e.full_name || e.name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
   }, [supervisorQuery.data]);
 
   // City options derived from PDVs
@@ -196,7 +204,7 @@ export default function MerchBookFotos() {
     return `${arr.length} selecionados`;
   };
   const pdvLabel = buildLabel(pdvFilter, (pdvs as any[]).map((p: any) => ({ id: p.id, name: p.name })), 'Todos os PDVs');
-  const promoterLabel = buildLabel(promoterFilter, (promoters as any[]).map((p: any) => ({ id: p.id, name: p.full_name || p.name })), 'Todos os colaboradores');
+  const promoterLabel = buildLabel(promoterFilter, promoters, 'Todos os colaboradores');
   const categoryLabel = buildLabel(categoryFilter, (categories as any[]).map((c: any) => ({ id: c.id, name: c.name })), 'Todas as categorias');
   const supervisorLabel = buildLabel(supervisorFilter, supervisorsFromPhotos, 'Todos os supervisores');
   const photoTypeLabel = photoTypeFilter.length === 0 ? 'Todos os tipos'
@@ -339,7 +347,7 @@ export default function MerchBookFotos() {
                 </Select>
               </div>
               <MultiSelectPopover label={pdvLabel} values={pdvFilter} options={(pdvs as any[]).filter((p: any) => p?.id).map((p: any) => ({ id: p.id, name: p.name }))} onToggle={togglePdv} onClear={() => setPdvFilter([])} />
-              <MultiSelectPopover label={promoterLabel} values={promoterFilter} options={(promoters as any[]).filter((p: any) => p?.id).map((p: any) => ({ id: p.id, name: p.full_name || p.name }))} onToggle={togglePromoter} onClear={() => setPromoterFilter([])} />
+              <MultiSelectPopover label={promoterLabel} values={promoterFilter} options={promoters} onToggle={togglePromoter} onClear={() => setPromoterFilter([])} />
               <MultiSelectPopover label={supervisorLabel} values={supervisorFilter} options={supervisorsFromPhotos} onToggle={toggleSupervisor} onClear={() => setSupervisorFilter([])} disabled={supervisorsFromPhotos.length === 0} />
               <MultiSelectPopover label={categoryLabel} values={categoryFilter} options={(categories as any[]).filter((c: any) => c?.id).map((c: any) => ({ id: c.id, name: c.name }))} onToggle={toggleCategory} onClear={() => setCategoryFilter([])} />
               <MultiSelectPopover label={photoTypeLabel} values={photoTypeFilter} options={Object.entries(PHOTO_TYPES).map(([id, name]) => ({ id, name }))} onToggle={togglePhotoType} onClear={() => setPhotoTypeFilter([])} />

@@ -10,7 +10,10 @@ import { triggerValidation } from './promoter-validations.js';
 const router = express.Router();
 
 // ============ HELPER: get org from authenticated user ============
-async function getOrgId(req) {
+// Aceita o req ou só o userId: boa parte das rotas chama getOrgId(req.userId),
+// e com uma string a busca não achava a organização (listas vinham vazias).
+async function getOrgId(reqOrUserId) {
+  const req = typeof reqOrUserId === 'string' ? { userId: reqOrUserId } : (reqOrUserId || {});
   // If orgId is already in the request (from auth middleware), use it
   if (req.orgId) return req.orgId;
 
