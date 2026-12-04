@@ -201,11 +201,13 @@ export default function PromotorConfig() {
       const emp = localStorage.getItem('promotor_employee');
       const thm = localStorage.getItem('promotor-theme');
       const offlineLogins = localStorage.getItem('promotor_offline_logins');
+      const lastEmployee = localStorage.getItem('promotor_last_employee_id');
       localStorage.clear();
       if (token) localStorage.setItem('promotor_token', token);
       if (emp) localStorage.setItem('promotor_employee', emp);
       if (thm) localStorage.setItem('promotor-theme', thm);
       if (offlineLogins) localStorage.setItem('promotor_offline_logins', offlineLogins);
+      if (lastEmployee) localStorage.setItem('promotor_last_employee_id', lastEmployee);
       // IMPORTANTE: não apagamos IndexedDB (AyraOfflineDB) — fotos pendentes ficam preservadas.
       toast({ title: '✅ Sistema atualizado!', description: 'Recarregando...' });
       setTimeout(() => window.location.reload(), 1000);
@@ -263,12 +265,14 @@ export default function PromotorConfig() {
       const emp = localStorage.getItem('promotor_employee');
       const thm = localStorage.getItem('promotor-theme');
       const offlineLogins = localStorage.getItem('promotor_offline_logins');
+      const lastEmployee = localStorage.getItem('promotor_last_employee_id');
       localStorage.clear();
       sessionStorage.clear();
       if (token) localStorage.setItem('promotor_token', token);
       if (emp) localStorage.setItem('promotor_employee', emp);
       if (thm) localStorage.setItem('promotor-theme', thm);
       if (offlineLogins) localStorage.setItem('promotor_offline_logins', offlineLogins);
+      if (lastEmployee) localStorage.setItem('promotor_last_employee_id', lastEmployee);
 
       toast({ title: '✅ Fila limpa e app resetado', description: 'Recarregando...' });
       setTimeout(() => window.location.reload(), 800);

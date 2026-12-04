@@ -49,7 +49,7 @@ export async function restoreOfflineCache(client: QueryClient) {
   const work = (async () => {
     const snap = await cacheDb.snapshots.get('promotor');
     if (!snap || Date.now() - snap.savedAt > MAX_AGE) return;
-    if (snap.employeeId !== currentEmployee()) { await cacheDb.snapshots.clear(); return; }
+    if (snap.employeeId !== currentEmployee()) { client.clear(); await cacheDb.snapshots.clear(); return; }
     hydrate(client, snap.state);
     refreshHomeDay(client);
   })().catch(() => {});

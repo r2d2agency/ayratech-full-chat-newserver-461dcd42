@@ -1072,6 +1072,10 @@ export default function PromotorHome() {
   };
 
   const handlePreloadData = async () => {
+    if (!isOnline) {
+      toast({ title: 'Sem internet', description: 'O download precisa de conexão. Baixe as rotas com internet antes de ir para o PDV.', variant: 'destructive' });
+      return;
+    }
     if (!todayRoutes.length) {
       toast({ title: 'Sem rotas', description: 'Não há rotas para baixar hoje.' });
       return;
@@ -1088,7 +1092,9 @@ export default function PromotorHome() {
       toast({ 
         title: 'Dados baixados!', 
         description: `${total} rotas e checklists preparados para uso offline.`,
-        className: "bg-green-50 border-green-200"
+        // Cor do texto explícita: o fundo claro fixo com o texto do tema
+        // deixava o aviso branco no branco.
+        className: "bg-green-50 border-green-300 text-green-900 dark:bg-green-950 dark:border-green-800 dark:text-green-50"
       });
     } catch (err: any) {
       logger.error('[Preload] Erro ao baixar dados', { error: err.message });

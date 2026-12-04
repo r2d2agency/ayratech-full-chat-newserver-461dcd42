@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { decodePromotorToken, getPromotorSessionPath } from "@/lib/promotor-session";
-import { clearOfflineCache } from "@/lib/offline-cache";
+import { clearOfflineCache, restoreOfflineCache } from "@/lib/offline-cache";
 import { saveOfflineLogin, tryOfflineLogin, isNetworkFailure } from "@/lib/offline-login";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -26,10 +26,21 @@ export default function PromotorLogin() {
   // Grava a sessão e abre o app (com internet ou pela cópia offline).
   const enterWith = async (token: string, employee: any) => {
     // Outro colaborador no mesmo aparelho não pode ver os dados do anterior.
-    const previous = JSON.parse(localStorage.getItem('promotor_employee') || '{}')?.id;
-    if (previous !== decodePromotorToken(token)?.employeeId) await clearOfflineCache(qc);
+    // "Sair" apaga o perfil, então o último colaborador fica guardado à parte:
+    // sem isso, entrar de novo (offline) apagava as rotas baixadas e o ponto.
+    let previous: string | null = localStorage.getItem('promotor_last_employee_id');
+    if (!previous) {
+      try { previous = JSON.parse(localStorage.getItem('promotor_employee') || '{}')?.id || null; } catch { previous = null; }
+    }
+    const next = decodePromotorToken(token)?.employeeId || employee?.id || null;
+    if (previous && next && previous !== next) await clearOfflineCache(qc);
     localStorage.setItem('promotor_token', token);
     localStorage.setItem('promotor_employee', JSON.stringify(employee));
+    if (next) localStorage.setItem('promotor_last_employee_id', String(next));
+    // Rotas, agenda e ponto do dia salvos no aparelho (o app pode ter sido
+    // aberto já sem sessão, e aí nada foi carregado na abertura). Se o cache
+    // for de outro colaborador, ele é apagado aqui.
+    await restoreOfflineCache(qc);
   };
 
   // Sem internet no PDV: entra com a sessão guardada no último login com rede.
