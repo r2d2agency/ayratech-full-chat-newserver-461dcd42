@@ -3,9 +3,12 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { query } from '../db.js';
 import { logError } from '../logger.js';
+import { ensureExtraManagersColumn, managedBy } from '../lib/employee-managers.js';
 import { setRequestContext } from '../request-context.js';
 
 const router = express.Router();
+// Supervisores adicionais do colaborador (employees.extra_manager_ids)
+router.use(async (_req, _res, next) => { await ensureExtraManagersColumn(); next(); });
 
 export const authenticateSupervisor = async (req, res, next) => {
   const authHeader = req.headers.authorization;
@@ -119,7 +122,7 @@ router.get('/routes', authenticateSupervisor, async (req, res) => {
   try {
     const { promoter_id, date_from, date_to } = req.query;
     // Restrict to subordinates
-    const subs = await query(`SELECT id FROM employees WHERE (direct_manager_id=$1 OR supervisor_id=$1)`, [req.employeeId]);
+    const subs = await query(`SELECT id FROM employees WHERE ${managedBy('', '$1')}`, [req.employeeId]);
     const subIds = subs.rows.map(r => r.id);
     if (!subIds.length) return res.json([]);
     let allowedPromoters = subIds;
@@ -190,7 +193,7 @@ router.put('/routes/:id', authenticateSupervisor, async (req, res) => {
     if (!existing.rows.length) return res.status(404).json({ error: 'Rota não encontrada' });
     const old = existing.rows[0];
     // verify promoter is subordinate
-    const sub = await query(`SELECT 1 FROM employees WHERE id=$1 AND (direct_manager_id=$2 OR supervisor_id=$2)`, [old.promoter_id, req.employeeId]);
+    const sub = await query(`SELECT 1 FROM employees WHERE id=$1 AND ${managedBy('', '$2')}`, [old.promoter_id, req.employeeId]);
     if (!sub.rows.length) return res.status(403).json({ error: 'Rota não pertence a um liderado' });
     const allowed = ['visit_date','scheduled_time','promoter_id','notes','window_start','window_end','pdv_id'];
     const sets = [];
@@ -208,7 +211,7 @@ router.put('/routes/:id', authenticateSupervisor, async (req, res) => {
     await query(`UPDATE merch_routes SET ${sets.join(', ')} WHERE id=$${idx}`, params);
     // if promoter changed, ensure new promoter is subordinate
     if (req.body.promoter_id) {
-      const newSub = await query(`SELECT 1 FROM employees WHERE id=$1 AND (direct_manager_id=$2 OR supervisor_id=$2)`, [req.body.promoter_id, req.employeeId]);
+      const newSub = await query(`SELECT 1 FROM employees WHERE id=$1 AND ${managedBy('', '$2')}`, [req.body.promoter_id, req.employeeId]);
       if (!newSub.rows.length) return res.status(403).json({ error: 'Novo promotor não é liderado' });
     }
     res.json({ ok: true });
@@ -223,13 +226,13 @@ router.post('/routes/:id/support', authenticateSupervisor, async (req, res) => {
   try {
     const existing = await query(`SELECT promoter_id FROM merch_routes WHERE id=$1 AND organization_id=$2`, [req.params.id, req.organizationId]);
     if (!existing.rows.length) return res.status(404).json({ error: 'Rota não encontrada' });
-    const sub = await query(`SELECT 1 FROM employees WHERE id=$1 AND (direct_manager_id=$2 OR supervisor_id=$2)`, [existing.rows[0].promoter_id, req.employeeId]);
+    const sub = await query(`SELECT 1 FROM employees WHERE id=$1 AND ${managedBy('', '$2')}`, [existing.rows[0].promoter_id, req.employeeId]);
     if (!sub.rows.length) return res.status(403).json({ error: 'Rota não pertence a um liderado' });
     const { employee_id } = req.body;
     if (!employee_id) return res.status(400).json({ error: 'employee_id obrigatório' });
     // Allow adding supervisor themselves or any subordinate as support
     if (employee_id !== req.employeeId) {
-      const empSub = await query(`SELECT 1 FROM employees WHERE id=$1 AND (direct_manager_id=$2 OR supervisor_id=$2)`, [employee_id, req.employeeId]);
+      const empSub = await query(`SELECT 1 FROM employees WHERE id=$1 AND ${managedBy('', '$2')}`, [employee_id, req.employeeId]);
       if (!empSub.rows.length) return res.status(403).json({ error: 'Apoio não é liderado' });
     }
     // Avoid duplicate active assignment
@@ -248,7 +251,7 @@ router.get('/routes/:id/executions', authenticateSupervisor, async (req, res) =>
   try {
     const route = await query(`SELECT promoter_id FROM merch_routes WHERE id=$1 AND organization_id=$2`, [req.params.id, req.organizationId]);
     if (!route.rows.length) return res.status(404).json({ error: 'Rota não encontrada' });
-    const sub = await query(`SELECT 1 FROM employees WHERE id=$1 AND (direct_manager_id=$2 OR supervisor_id=$2)`, [route.rows[0].promoter_id, req.employeeId]);
+    const sub = await query(`SELECT 1 FROM employees WHERE id=$1 AND ${managedBy('', '$2')}`, [route.rows[0].promoter_id, req.employeeId]);
     if (!sub.rows.length) return res.status(403).json({ error: 'Rota não pertence a um liderado' });
     const execs = await query(`SELECT * FROM route_executions WHERE route_id=$1 ORDER BY created_at ASC`, [req.params.id]);
     res.json(execs.rows);
@@ -263,7 +266,7 @@ router.get('/routes/:id/photos', authenticateSupervisor, async (req, res) => {
   try {
     const route = await query(`SELECT promoter_id FROM merch_routes WHERE id=$1 AND organization_id=$2`, [req.params.id, req.organizationId]);
     if (!route.rows.length) return res.status(404).json({ error: 'Rota não encontrada' });
-    const sub = await query(`SELECT 1 FROM employees WHERE id=$1 AND (direct_manager_id=$2 OR supervisor_id=$2)`, [route.rows[0].promoter_id, req.employeeId]);
+    const sub = await query(`SELECT 1 FROM employees WHERE id=$1 AND ${managedBy('', '$2')}`, [route.rows[0].promoter_id, req.employeeId]);
     if (!sub.rows.length) return res.status(403).json({ error: 'Rota não pertence a um liderado' });
     const photos = await query(`SELECT DISTINCT ON (photo_url) * FROM route_photos WHERE route_id=$1 ORDER BY photo_url, captured_at DESC`, [req.params.id]);
     res.json(photos.rows);
@@ -316,7 +319,7 @@ router.get('/team', authenticateSupervisor, async (req, res) => {
          FROM location_tracking WHERE employee_id = e.id ORDER BY recorded_at DESC LIMIT 1
        ) lt ON true`;
     }
-    sql += ` WHERE e.organization_id = $1 AND (e.direct_manager_id = $2 OR e.supervisor_id = $2) AND e.status = 'ativo'
+    sql += ` WHERE e.organization_id = $1 AND ${managedBy('e', '$2')} AND e.status = 'ativo'
        ORDER BY e.full_name`;
     const result = await query(sql, [req.organizationId, req.employeeId]);
     res.json(result.rows);
@@ -331,7 +334,7 @@ router.get('/team/punches', authenticateSupervisor, async (req, res) => {
   try {
     const { employee_id, date } = req.query;
     const subs = await query(
-      `SELECT id, full_name FROM employees WHERE organization_id=$1 AND (direct_manager_id=$2 OR supervisor_id=$2) AND status='ativo'`,
+      `SELECT id, full_name FROM employees WHERE organization_id=$1 AND ${managedBy('', '$2')} AND status='ativo'`,
       [req.organizationId, req.employeeId]
     );
     const subIds = subs.rows.map(r => r.id);

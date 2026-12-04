@@ -14,6 +14,7 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useToast } from "@/hooks/use-toast";
 import { Switch } from "@/components/ui/switch";
 import { Plus, Search, UserCircle, Building2, FileText, Edit, Trash2, Eye, EyeOff, Users, Loader2, Calendar, Briefcase, X, MapPin, UserCog, DollarSign, Gift, Smartphone, KeyRound, Copy, RefreshCw, FileSpreadsheet, UserPlus, UserMinus, Link2, CalendarDays } from "lucide-react";
@@ -138,6 +139,7 @@ const EMPTY_FORM = {
   registration_number: "",
   worker_profile: "operacional", employment_type: "clt", position: "", salary: "",
   admission_date: "", department_id: "", branch_id: "", direct_manager_id: "",
+  extra_manager_ids: [] as string[],
   work_schedule: { ...DEFAULT_SCHEDULE, days: { ...DEFAULT_SCHEDULE.days } },
   bank_name: "", bank_agency: "", bank_account: "", bank_account_type: "", pix_key: "", pix_key_type: "",
   ctps_number: "", pis_pasep: "", cnpj: "", company_name: "", status: "ativo",
@@ -179,6 +181,7 @@ function buildCreateEmployeePayload(form: any) {
     department_id: form.department_id || undefined,
     branch_id: form.branch_id || undefined,
     direct_manager_id: form.direct_manager_id || undefined,
+    extra_manager_ids: Array.isArray(form.extra_manager_ids) ? form.extra_manager_ids.filter((id: string) => id && id !== form.direct_manager_id) : [],
     admission_date: form.admission_date || undefined,
     work_schedule: form.work_schedule,
     bank_name: form.bank_name || undefined,
@@ -383,6 +386,7 @@ export default function RHColaboradores() {
       work_schedule: parseSchedule(emp.work_schedule),
       salary_items: emp.salary_items || [],
       benefits: emp.benefits || [],
+      extra_manager_ids: Array.isArray(emp.extra_manager_ids) ? emp.extra_manager_ids : [],
     });
     setEditId(emp.id);
     setShowAdvancedTabs(true);
@@ -441,6 +445,10 @@ export default function RHColaboradores() {
   };
 
   const setField = (key: string, val: any) => setForm((p: any) => ({ ...p, [key]: val }));
+  // Supervisores possíveis (perfil supervisor/administrativo), sem o próprio colaborador
+  const supervisorOptions = useMemo(() => (allEmployeesForSupervisor as any[]).filter((e: any) =>
+    e.id !== editId && (e.worker_profile === 'supervisor' || e.worker_profile === 'administrativo' || e.profile === 'supervisor' || e.profile === 'administrativo')
+  ), [allEmployeesForSupervisor, editId]);
 
   const stats = {
     total: employees.length,
@@ -1013,16 +1021,55 @@ export default function RHColaboradores() {
                 )}
 
                 <div><Label>Data de Admissão</Label><Input type="date" value={form.admission_date} onChange={e => setField("admission_date", e.target.value)} /></div>
-                <div><Label>Supervisor / Responsável</Label>
-                  <Select value={form.direct_manager_id || "__none__"} onValueChange={v => setField("direct_manager_id", v === "__none__" ? "" : v)}>
+                <div><Label>Supervisor / Responsável (principal)</Label>
+                  <Select value={form.direct_manager_id || "__none__"} onValueChange={v => {
+                    const next = v === "__none__" ? "" : v;
+                    setField("direct_manager_id", next);
+                    // o principal não se repete na lista de adicionais
+                    if (next) setField("extra_manager_ids", (form.extra_manager_ids || []).filter((id: string) => id !== next));
+                  }}>
                     <SelectTrigger><SelectValue placeholder="Selecionar supervisor" /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="__none__">Nenhum</SelectItem>
-                      {allEmployeesForSupervisor.filter((e: any) => e.id !== editId && (e.worker_profile === 'supervisor' || e.worker_profile === 'administrativo' || e.profile === 'supervisor' || e.profile === 'administrativo')).map((e: any) => (
+                      {supervisorOptions.map((e: any) => (
                         <SelectItem key={e.id} value={e.id}>{e.full_name} ({e.position || e.worker_profile})</SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
+                </div>
+                <div className="md:col-span-2"><Label>Outros supervisores (também acessam este colaborador)</Label>
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <Button type="button" variant="outline" className="w-full justify-between font-normal">
+                        <span className="truncate">
+                          {(form.extra_manager_ids || []).length === 0
+                            ? "Nenhum"
+                            : supervisorOptions.filter((e: any) => (form.extra_manager_ids || []).includes(e.id)).map((e: any) => e.full_name).join(", ") || `${form.extra_manager_ids.length} selecionado(s)`}
+                        </span>
+                        <Users className="h-4 w-4 opacity-60 shrink-0" />
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent className="w-72 p-2 max-h-72 overflow-y-auto" align="start">
+                      {supervisorOptions.filter((e: any) => e.id !== form.direct_manager_id).length === 0 && (
+                        <p className="text-xs text-muted-foreground p-2">Nenhum outro supervisor cadastrado.</p>
+                      )}
+                      {supervisorOptions.filter((e: any) => e.id !== form.direct_manager_id).map((e: any) => {
+                        const checked = (form.extra_manager_ids || []).includes(e.id);
+                        return (
+                          <label key={e.id} className="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-muted cursor-pointer text-sm">
+                            <Checkbox
+                              checked={checked}
+                              onCheckedChange={(v) => {
+                                const cur: string[] = form.extra_manager_ids || [];
+                                setField("extra_manager_ids", v ? [...cur, e.id] : cur.filter((x) => x !== e.id));
+                              }}
+                            />
+                            <span className="truncate">{e.full_name} <span className="text-muted-foreground text-xs">({e.position || e.worker_profile})</span></span>
+                          </label>
+                        );
+                      })}
+                    </PopoverContent>
+                  </Popover>
                 </div>
                 <div><Label>Status</Label>
                   <Select value={form.status} onValueChange={v => setField("status", v)}>

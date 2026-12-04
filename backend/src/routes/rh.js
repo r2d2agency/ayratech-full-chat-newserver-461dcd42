@@ -1,5 +1,6 @@
 import express from 'express';
 import { query } from '../db.js';
+import { ensureExtraManagersColumn, normalizeManagerIds } from '../lib/employee-managers.js';
 import { authenticate } from '../middleware/auth.js';
 import { callAI } from '../lib/ai-caller.js';
 import { logInfo, logError } from '../logger.js';
@@ -302,6 +303,9 @@ async function ensureEmployeeExtraColumns() {
     await query(`ALTER TABLE employees ADD COLUMN IF NOT EXISTS punch_requires_checkin BOOLEAN DEFAULT false`);
     // punch_without_active_route: true = pode bater ponto sem ter uma rota ativa
     await query(`ALTER TABLE employees ADD COLUMN IF NOT EXISTS punch_without_active_route BOOLEAN DEFAULT false`);
+    // Outros supervisores além do principal (direct_manager_id)
+    await ensureExtraManagersColumn();
+    EMPLOYEE_TABLE_COLS_CACHE = null;
     employeeExtraColsReady = true;
 
   } catch (e) {
@@ -324,7 +328,7 @@ const EMPLOYEE_UPDATABLE_COLS = new Set([
   'bank_account','bank_account_type','pix_key','pix_key_type','ctps_number','ctps_series',
   'pis_pasep','voter_id','voter_zone','voter_section','skin_color','cnpj','company_name',
   'status','photo_url','home_latitude','home_longitude','facial_required','punch_tolerance_minutes',
-  'punch_requires_checkin','punch_without_active_route'
+  'punch_requires_checkin','punch_without_active_route','extra_manager_ids'
 ]);
 
 let EMPLOYEE_TABLE_COLS_CACHE = null;
@@ -405,6 +409,7 @@ function normalizeEmployeePayload(body = {}) {
     department_id: emptyToNull(body.department_id),
     cost_center_id: emptyToNull(body.cost_center_id),
     direct_manager_id: emptyToNull(body.direct_manager_id),
+    extra_manager_ids: normalizeManagerIds(body.extra_manager_ids, emptyToNull(body.direct_manager_id)),
     admission_date: emptyToNull(body.admission_date),
     contract_end_date: emptyToNull(body.contract_end_date),
     salary: emptyToNull(body.salary) ?? 0,
@@ -645,7 +650,7 @@ router.put('/employees/:id', async (req, res) => {
       'voter_id','voter_zone','voter_section','skin_color','cnpj',
       'company_name','status','photo_url','salary_items','benefits',
       'home_latitude','home_longitude','facial_required','punch_tolerance_minutes',
-      'punch_requires_checkin','punch_without_active_route'
+      'punch_requires_checkin','punch_without_active_route','extra_manager_ids'
     ]);
 
 
@@ -663,6 +668,8 @@ router.put('/employees/:id', async (req, res) => {
         d[k] = req.body[k] == null || req.body[k] === ''
           ? null
           : (typeof req.body[k] === 'object' ? JSON.stringify(req.body[k]) : String(req.body[k]));
+      } else if (k === 'extra_manager_ids') {
+        d[k] = normalizeManagerIds(req.body[k], req.body.direct_manager_id);
       } else if (jsonbFields.includes(k)) {
         d[k] = JSON.stringify(Array.isArray(req.body[k]) ? req.body[k] : []);
       } else {

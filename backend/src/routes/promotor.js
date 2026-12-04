@@ -10,6 +10,7 @@ import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 import fs from 'fs';
 import path from 'path';
 import { validatePdvLocation, ensurePdvGeofenceColumn, recordGeofenceAttempt } from '../lib/geofence.js';
+import { ensureExtraManagersColumn, managedBy } from '../lib/employee-managers.js';
 import { parseWorkSchedule, resolveDaySchedule, normalizeDow } from '../lib/work-schedule.js';
 import { DEFAULT_ENTRY, DEFAULT_EXIT, formatHHMM } from '../lib/time-calc.js';
 import { routeSlotKey, describeRouteWindow, computeRouteWindow, instantToSaoPauloMinutes, normalizeTimeToHHMM, NO_SLOT } from '../lib/route-time-window.js';
@@ -1416,7 +1417,9 @@ router.post('/overtime-request', authenticatePromotor, async (req, res) => {
     );
 
     // Notify supervisor + all RH admins/owners
-    const emp = await query(`SELECT full_name, direct_manager_id FROM employees WHERE id = $1`, [req.employeeId]);
+    await ensureExtraManagersColumn();
+    const emp = await query(`SELECT full_name, direct_manager_id, extra_manager_ids FROM employees WHERE id = $1`, [req.employeeId])
+      .catch(() => query(`SELECT full_name, direct_manager_id FROM employees WHERE id = $1`, [req.employeeId]));
     const empName = emp.rows[0]?.full_name || 'Colaborador';
     const notifTitle = 'Solicitação de Hora Extra';
     const notifMsg = `${empName} solicitou hora extra para ${date}: ${reason}`;
@@ -1424,6 +1427,7 @@ router.post('/overtime-request', authenticatePromotor, async (req, res) => {
     // Collect unique employee IDs to notify
     const notifyIds = new Set();
     if (emp.rows[0]?.direct_manager_id) notifyIds.add(emp.rows[0].direct_manager_id);
+    for (const m of (emp.rows[0]?.extra_manager_ids || [])) if (m) notifyIds.add(m);
 
     // Find all admin/owner users in the org and their employee records
     try {
@@ -3071,7 +3075,8 @@ router.get('/facial-config', authenticatePromotor, async (req, res) => {
 
 // Middleware to verify supervisor role
 function requireSupervisor(req, res, next) {
-  query(`SELECT worker_profile FROM employees WHERE id = $1`, [req.employeeId])
+  ensureExtraManagersColumn()
+    .then(() => query(`SELECT worker_profile FROM employees WHERE id = $1`, [req.employeeId]))
     .then(r => {
       const profile = r.rows[0]?.worker_profile;
       if (profile === 'supervisor' || profile === 'administrativo') {
@@ -3129,7 +3134,7 @@ router.get('/supervisor/team', authenticatePromotor, requireSupervisor, async (r
        ) lt ON true`;
     }
 
-    sql += ` WHERE e.organization_id = $1 AND e.direct_manager_id = $2 AND e.status = 'ativo'
+    sql += ` WHERE e.organization_id = $1 AND ${managedBy('e', '$2')} AND e.status = 'ativo'
        ORDER BY e.full_name`;
 
     const result = await query(sql, [req.organizationId, req.employeeId]);
@@ -3147,7 +3152,7 @@ router.get('/supervisor/overtime-requests', authenticatePromotor, requireSupervi
       `SELECT otr.*, e.full_name as employee_name, e.position, e.work_schedule
        FROM overtime_requests otr
        JOIN employees e ON e.id = otr.employee_id
-       WHERE e.direct_manager_id = $1 AND otr.status = 'pendente'
+       WHERE ${managedBy('e', '$1')} AND otr.status = 'pendente'
        ORDER BY otr.created_at DESC`,
       [req.employeeId]
     );
@@ -3195,7 +3200,7 @@ router.post('/supervisor/send-notification', authenticatePromotor, requireSuperv
     if (!employee_id || !title) return res.status(400).json({ error: 'employee_id e title obrigatórios' });
 
     // Verify subordinate
-    const emp = await query(`SELECT id FROM employees WHERE id = $1 AND direct_manager_id = $2`, [employee_id, req.employeeId]);
+    const emp = await query(`SELECT id FROM employees WHERE id = $1 AND ${managedBy('', '$2')}`, [employee_id, req.employeeId]);
     if (!emp.rows.length) return res.status(403).json({ error: 'Promotor não é seu subordinado' });
 
     await query(
