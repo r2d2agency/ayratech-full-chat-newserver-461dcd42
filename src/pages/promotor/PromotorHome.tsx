@@ -34,6 +34,7 @@ import { applyActionsToRoute, type LocalAction } from "@/lib/offline-overlay";
 import { preloadPromotorRoutes } from "@/lib/offline-preload";
 import { waitForUploadedPhoto } from "@/lib/uploaded-photo";
 import { cn } from "@/lib/utils";
+import { evaluatePunchGate, usePunchCheckinConfig } from "@/lib/punch-gate";
 import { isTerminalCall } from "@/lib/offline-queue-rules";
 import { SyncStatusIndicator } from "@/components/promotor/SyncStatusIndicator";
 import { routeSlotKey, hasCheckinForSlot, hasCheckoutForSlot, visitSlotKey, hhmmToMinutes, evaluateCheckinWindow, currentSaoPauloMinutes } from "@/lib/route-slot";
@@ -144,6 +145,8 @@ function PendingJustificationsGate() {
 
 export default function PromotorHome() {
   const { data, isLoading } = usePromotorHome();
+  const { data: punchCheckinConfig } = usePunchCheckinConfig();
+  const punchGate = evaluatePunchGate(data, punchCheckinConfig);
   const punch = usePromotorPunch();
   const overtimeReq = usePromotorOvertimeRequest();
   const { toast } = useToast();
@@ -1916,6 +1919,13 @@ export default function PromotorHome() {
                     {pdvCheckinLoading ? 'Registrando check-in...' : 'Foto registrada. Enviando...'}
                   </p>
                 </div>
+              ) : punchGate.blocked ? (
+                <Card className="border-destructive/40 bg-destructive/5">
+                  <CardContent className="p-4 space-y-1">
+                    <p className="text-sm font-semibold text-destructive flex items-center gap-2"><Clock className="h-4 w-4" /> {punchGate.title}</p>
+                    <p className="text-xs text-muted-foreground">{punchGate.message}</p>
+                  </CardContent>
+                </Card>
               ) : (
                 <CameraCapture
                   onCapture={(url) => {

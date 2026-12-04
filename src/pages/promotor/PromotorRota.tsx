@@ -3,6 +3,7 @@ import { useOfflineSync } from "@/hooks/use-offline-sync";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { PromotorLayout } from "./PromotorLayout";
 import { Card, CardContent } from "@/components/ui/card";
+import { usePunchGate } from "@/lib/punch-gate";
 import { api } from "@/lib/api";
 import { db } from "@/lib/offline-db";
 import { getPosition } from "@/lib/get-position";
@@ -852,6 +853,7 @@ export default function PromotorRota() {
   const qc = useQueryClient();
   const { data: route, isLoading, refetch, error: routeError } = usePromotorRouteDetail(id);
   const checkin = usePromotorCheckin();
+  const punchGate = usePunchGate();
   const checkout = usePromotorCheckout();
   const updateExec = usePromotorUpdateExecution();
   const { isOnline, isSyncing, queueApiCall } = useOfflineSync();
@@ -2798,7 +2800,16 @@ export default function PromotorRota() {
           </Card>
         )}
 
-        {needsCheckin && !checkinBlockedByTime && requireCheckinPhoto && !checkinPhotoUrl && (
+        {needsCheckin && !checkinBlockedByTime && punchGate.blocked && !checkinPhotoUrl && (
+          <Card className="border-destructive/40 bg-destructive/5">
+            <CardContent className="p-4 space-y-1">
+              <p className="text-sm font-semibold text-destructive flex items-center gap-2"><Clock className="h-4 w-4" /> {punchGate.title}</p>
+              <p className="text-xs text-muted-foreground">{punchGate.message}</p>
+            </CardContent>
+          </Card>
+        )}
+
+        {needsCheckin && !checkinBlockedByTime && !punchGate.blocked && requireCheckinPhoto && !checkinPhotoUrl && (
           <Card className="border-primary/30">
             <CardContent className="p-4 space-y-3">
               <div className="flex items-center gap-2 text-sm font-medium">
@@ -2840,7 +2851,7 @@ export default function PromotorRota() {
         )}
 
         {/* Botão de check-in padrão (sem foto obrigatória) */}
-        {needsCheckin && !checkinBlockedByTime && !requireCheckinPhoto && (
+        {needsCheckin && !checkinBlockedByTime && !punchGate.blocked && !requireCheckinPhoto && (
           <Button className="w-full h-14 text-lg" onClick={() => handleCheckin()} disabled={checkin.isPending}>
             {isFacialActiveCheckin ? <ScanFace className="h-5 w-5 mr-2" /> : <MapPin className="h-5 w-5 mr-2" />}
             {checkin.isPending ? 'Realizando check-in...' : 'Fazer Check-in'}

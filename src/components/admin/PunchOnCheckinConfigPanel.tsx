@@ -9,9 +9,10 @@ import { api } from "@/lib/api";
 
 interface PunchOnCheckinConfig {
   enabled: boolean;
+  require_punch_for_checkin: boolean;
 }
 
-const DEFAULTS: PunchOnCheckinConfig = { enabled: false };
+const DEFAULTS: PunchOnCheckinConfig = { enabled: false, require_punch_for_checkin: false };
 
 /**
  * Controle de ponto pelo check-in (por organização).
@@ -29,7 +30,10 @@ export function PunchOnCheckinConfigPanel() {
   useEffect(() => {
     api<{ config: PunchOnCheckinConfig }>("/api/merch/punch-on-checkin-config")
       .then((res) => {
-        if (res?.config) setConfig({ enabled: res.config.enabled === true });
+        if (res?.config) setConfig({
+          enabled: res.config.enabled === true,
+          require_punch_for_checkin: res.config.require_punch_for_checkin === true,
+        });
       })
       .catch(() => { /* mantém o padrão desligado */ })
       .finally(() => setLoading(false));
@@ -73,7 +77,28 @@ export function PunchOnCheckinConfigPanel() {
           <Switch
             id="punch-on-checkin-enabled"
             checked={config.enabled}
-            onCheckedChange={(v) => setConfig({ enabled: v })}
+            onCheckedChange={(v) => setConfig((c) => ({ ...c, enabled: v }))}
+            disabled={loading}
+          />
+        </div>
+
+        <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
+          <div className="space-y-1">
+            <Label htmlFor="require-punch-for-checkin" className="text-sm font-medium">
+              Check-in só com ponto registrado
+            </Label>
+            <p className="text-xs text-muted-foreground">
+              {config.enabled
+                ? "Sem efeito enquanto o check-in bate a entrada: o próprio check-in já registra o ponto."
+                : config.require_punch_for_checkin
+                  ? "Ativado: o promotor só faz check-in depois de bater a entrada. No intervalo ou após a saída o check-in fica bloqueado. PJ e freelancer não são afetados."
+                  : "Desativado: o check-in é liberado mesmo sem ponto batido."}
+            </p>
+          </div>
+          <Switch
+            id="require-punch-for-checkin"
+            checked={config.require_punch_for_checkin}
+            onCheckedChange={(v) => setConfig((c) => ({ ...c, require_punch_for_checkin: v }))}
             disabled={loading}
           />
         </div>

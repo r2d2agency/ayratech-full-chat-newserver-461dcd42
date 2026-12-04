@@ -4650,6 +4650,47 @@ router.post('/promotor/routes/:id/checkin', promotorAuth, async (req, res) => {
     }
     const todayStr = saoPauloDateStr(offlineAt || new Date());
 
+    // Check-in só com ponto registrado (opção da organização). Não vale quando o
+    // próprio check-in bate a entrada (ponto pelo check-in) nem para PJ/freelancer.
+    // Em jornada = entrada batida no dia e a última batida não é saída/almoço.
+    try {
+      const punchCfg = await readPunchOnCheckinConfig(route.rows[0].organization_id || req.orgId);
+      if (punchCfg.require_punch_for_checkin && !punchCfg.enabled) {
+        const empRes = await query(`SELECT employment_type FROM employees WHERE id=$1`, [req.employeeId]);
+        const employmentType = String(empRes.rows[0]?.employment_type || 'clt').trim().toLowerCase();
+        if (!['pj', 'freelance', 'freelancer'].includes(employmentType)) {
+          const punches = (await query(
+            `SELECT punch_type FROM time_punches
+              WHERE employee_id=$1
+                AND (punched_at AT TIME ZONE 'America/Sao_Paulo')::date = (COALESCE($2::timestamptz, NOW()) AT TIME ZONE 'America/Sao_Paulo')::date
+                AND punched_at <= COALESCE($2::timestamptz, NOW()) + INTERVAL '2 minutes'
+              ORDER BY punched_at`,
+            [req.employeeId, offlineAt]
+          )).rows;
+          const hasEntry = punches.some((p) => p.punch_type === 'entrada');
+          const last = punches[punches.length - 1]?.punch_type;
+          const message = !hasEntry
+            ? 'Para fazer o check-in, registre a ENTRADA no ponto primeiro.'
+            : last === 'saida_intervalo'
+              ? 'Você está no intervalo. Bata o RETORNO no ponto antes de fazer o check-in.'
+              : last === 'saida'
+                ? 'Você já bateu a SAÍDA hoje. Fale com o supervisor se precisar fazer este check-in.'
+                : null;
+          if (message) {
+            return res.status(400).json({
+              error: 'punch_required',
+              error_code: 'PUNCH_REQUIRED',
+              message,
+              details: { has_entry: hasEntry, last_punch_type: last || null },
+            });
+          }
+        }
+      }
+    } catch (e) {
+      // Falha ao consultar o ponto não trava o check-in.
+      logWarn('promotor.checkin.punch_gate_failed', { error: e?.message, route_id: req.params.id });
+    }
+
     // Janela de horário: o check-in só abre a partir do horário da rota (com
     // tolerância). Atraso é apenas aviso — bloquear atraso quebraria a fila
     // offline do app (4xx é terminal lá).
@@ -6523,7 +6564,10 @@ router.put('/punch-on-checkin-config', authenticate, async (req, res) => {
       UNIQUE(organization_id, setting_key)
     )`);
 
-    const config = { enabled: req.body?.enabled === true };
+    const config = {
+      enabled: req.body?.enabled === true,
+      require_punch_for_checkin: req.body?.require_punch_for_checkin === true,
+    };
 
     await query(
       `INSERT INTO organization_settings (organization_id, setting_key, config, updated_at)
