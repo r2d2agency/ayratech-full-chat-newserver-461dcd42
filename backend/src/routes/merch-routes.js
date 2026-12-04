@@ -4459,22 +4459,10 @@ async function ensureNotDoneColumns() {
     await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS auto_closed BOOLEAN DEFAULT false`);
     await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS auto_closed_at TIMESTAMPTZ`);
     await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS auto_closed_reason TEXT`);
-    if (!autoClosedBackfillDone) {
-      autoClosedBackfillDone = true;
-      // Corrige as justificadas antes desta regra: o promotor fechou como
-      // "não realizada" uma loja em que tinha feito check-in.
-      const fixed = await query(
-        `UPDATE merch_routes
-            SET status='completed', auto_closed=true, auto_closed_at=COALESCE(not_done_at, NOW()),
-                auto_closed_reason=not_done_reason, updated_at=NOW()
-          WHERE status='not_done' AND checkin_at IS NOT NULL
-            AND not_done_by IS NOT NULL AND not_done_by = promoter_id`
-      ).catch(() => ({ rowCount: 0 }));
-      if (fixed.rowCount) logInfo('routes.auto_closed_backfill', { count: fixed.rowCount });
-    }
+    // Só vale para justificativas feitas a partir desta versão: rotas já
+    // fechadas como "não realizada" continuam como estão.
   } catch (e) { /* ignore */ }
 }
-let autoClosedBackfillDone = false;
 
 // Rota da véspera teve atendimento? (check-in gravado ou em andamento)
 async function routeWasExecuted(routeId) {
