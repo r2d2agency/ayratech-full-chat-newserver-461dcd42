@@ -25,6 +25,8 @@ export interface Brand {
   show_stock?: boolean;
   show_damages?: boolean;
   show_stockouts?: boolean;
+  show_dashboard?: boolean;
+  show_analytics?: boolean;
   created_at?: string;
 }
 

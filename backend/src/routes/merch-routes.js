@@ -2917,7 +2917,13 @@ router.get('/photo-book', authenticate, async (req, res) => {
     );
     const total = countResult.rows[0]?.total || 0;
     const pageParams = [...params, pageSize, (page - 1) * pageSize];
-    const pageSql = `${dedupSql} ORDER BY captured_at DESC LIMIT $${pageParams.length - 1} OFFSET $${pageParams.length}`;
+    // sort=pdv-date: loja e depois data; padrão: dia e depois loja (mais recentes primeiro).
+    const orderBy = req.query.sort === 'pdv-date'
+      ? 'pdv_name ASC NULLS LAST, captured_at DESC'
+      : req.query.sort === 'date-pdv'
+        ? 'captured_at::date DESC, pdv_name ASC NULLS LAST, captured_at DESC'
+        : 'captured_at DESC';
+    const pageSql = `${dedupSql} ORDER BY ${orderBy}, id LIMIT $${pageParams.length - 1} OFFSET $${pageParams.length}`;
     const rows = (await query(pageSql, pageParams)).rows;
 
     res.json({

@@ -94,6 +94,12 @@ function buildDateFilter(params, paramIdx, dateFrom, dateTo, dateCol = 'r.visit_
   return { sql, paramIdx };
 }
 
+// Filtro por cidade do PDV (portal do cliente). Sem "r." nem "p." no SQL, porque
+// alguns relatórios trocam esses prefixos com replace para montar subconsultas.
+function cityClause(routeAlias, idx) {
+  return ` AND ${routeAlias}.pdv_id IN (SELECT cty.id FROM pdvs cty WHERE lower(trim(cty.city)) = lower(trim($${idx})))`;
+}
+
 function buildRouteFiltersFromQuery(queryParams, params, startIdx, routeAlias = 'r') {
   const { date_from, date_to, pdv_id, promoter_id } = queryParams;
   // brand_id pode vir da query ou do override do portal da marca (lockedBrandId)
@@ -106,6 +112,7 @@ function buildRouteFiltersFromQuery(queryParams, params, startIdx, routeAlias = 
   if (brand_id) { filters += ` AND ${routeAlias}.brand_id = $${idx}`; params.push(brand_id); idx++; }
   if (pdv_id) { filters += ` AND ${routeAlias}.pdv_id = $${idx}`; params.push(pdv_id); idx++; }
   if (promoter_id) { filters += ` AND ${routeAlias}.promoter_id = $${idx}`; params.push(promoter_id); idx++; }
+  if (queryParams.city) { filters += cityClause(routeAlias, idx); params.push(queryParams.city); idx++; }
 
   return { filters, idx };
 }
@@ -144,8 +151,10 @@ router.get('/dashboard', async (req, res) => {
     if (brand_id) { brandFilter = ` AND r.brand_id = $${idx}`; params.push(brand_id); idx++; }
     if (pdv_id) { pdvFilter = ` AND r.pdv_id = $${idx}`; params.push(pdv_id); idx++; }
     if (promoter_id) { promoterFilter = ` AND r.promoter_id = $${idx}`; params.push(promoter_id); idx++; }
+    let cityFilter = '';
+    if (req.query.city) { cityFilter = cityClause('r', idx); params.push(req.query.city); idx++; }
 
-    const extraFilter = dateFilter + brandFilter + pdvFilter + promoterFilter;
+    const extraFilter = dateFilter + brandFilter + pdvFilter + promoterFilter + cityFilter;
 
     // Route KPIs
     const routeKpis = (await query(`
@@ -281,6 +290,7 @@ router.get('/report/pdv', async (req, res) => {
     if (pdv_id) { filters += ` AND r.pdv_id = $${idx}`; params.push(pdv_id); idx++; }
     if (brand_id) { filters += ` AND r.brand_id = $${idx}`; params.push(brand_id); idx++; }
     if (promoter_id) { filters += ` AND r.promoter_id = $${idx}`; params.push(promoter_id); idx++; }
+    if (req.query.city) { filters += cityClause('r', idx); params.push(req.query.city); idx++; }
 
     const rows = (await query(`
       SELECT p.id as pdv_id, p.name as pdv_name, p.city,
@@ -347,6 +357,7 @@ router.get('/report/brand', async (req, res) => {
     if (date_from) { filters += ` AND r.visit_date >= $${idx}`; params.push(date_from); idx++; }
     if (date_to) { filters += ` AND r.visit_date <= $${idx}`; params.push(date_to); idx++; }
     if (brand_id) { filters += ` AND r.brand_id = $${idx}`; params.push(brand_id); idx++; }
+    if (req.query.city) { filters += cityClause('r', idx); params.push(req.query.city); idx++; }
 
     const rows = (await query(`
       SELECT b.id as brand_id, b.name as brand_name,
@@ -406,6 +417,7 @@ router.get('/report/promoter', async (req, res) => {
     } else if (req.query.brand_id) {
       filters += ` AND r.brand_id = $${idx}`; params.push(req.query.brand_id); idx++;
     }
+    if (req.query.city) { filters += cityClause('r', idx); params.push(req.query.city); idx++; }
 
     const rows = (await query(`
       SELECT e.id as promoter_id, e.full_name as promoter_name,
@@ -655,6 +667,7 @@ router.get('/report/category', authenticate, async (req, res) => {
     if (effectiveBrandId) {
       filters += ` AND (p.brand_id = $${idx} OR r.brand_id = $${idx})`; params.push(effectiveBrandId); idx++;
     }
+    if (req.query.city) { filters += cityClause('r', idx); params.push(req.query.city); idx++; }
 
     const subFilters = filters.replace(/\br\./g, 'r2.').replace(/\bp\./g, 'p2.');
     const rows = (await query(`
@@ -719,6 +732,71 @@ router.get('/report/stockouts', async (req, res) => {
   }
 });
 
+// ===== Ocorrências (avarias + rupturas), uma linha por registro: usado no Excel da aba Avarias/Rupturas =====
+// A marca vem do registro (avaria) ou do produto (ruptura), porque rotas multi-marca têm brand_id nulo.
+// No portal do cliente, respeita as permissões "Ver Avarias" e "Ver Rupturas" da marca.
+router.get('/report/occurrences', async (req, res) => {
+  try {
+    const orgInfo = await getOrgInfo(req.userId);
+    const orgId = orgInfo?.organization_id;
+    if (!orgId) return res.status(403).json({ error: 'Sem organização' });
+    const brandId = orgInfo.brand_id || req.query.brand_id || null;
+
+    let showDamages = true;
+    let showStockouts = true;
+    if (orgInfo.brand_id) {
+      try {
+        const fl = (await query('SELECT show_damages, show_stockouts FROM merch_brands WHERE id=$1 AND organization_id=$2', [orgInfo.brand_id, orgId])).rows[0];
+        if (fl) { showDamages = fl.show_damages !== false; showStockouts = fl.show_stockouts !== false; }
+      } catch { /* sem colunas -> libera */ }
+    }
+
+    const params = [orgId];
+    const { filters, idx } = buildRouteFiltersFromQuery({ ...req.query, brand_id: undefined, lockedBrandId: undefined }, params, 2);
+    let brandIdx = null;
+    if (brandId) { params.push(brandId); brandIdx = idx; }
+
+    const parts = [];
+    if (showDamages) parts.push(`
+      SELECT r.visit_date, p.name AS pdv_name, p.city AS pdv_city, b.name AS brand_name, e.full_name AS promoter_name,
+             pr.name AS product_name, pr.sku, 'damage' AS type,
+             COALESCE(d.qty_store, 0) AS qty_store, COALESCE(d.qty_stock, 0) AS qty_stock,
+             COALESCE(d.qty_store, 0) + COALESCE(d.qty_stock, 0) AS total, d.reason, d.created_at
+        FROM product_damages d
+        JOIN merch_routes r ON r.id = d.route_id
+        LEFT JOIN pdvs p ON p.id = r.pdv_id
+        LEFT JOIN employees e ON e.id = r.promoter_id
+        LEFT JOIN merch_products pr ON pr.id = d.product_id
+        LEFT JOIN merch_brands b ON b.id = COALESCE(d.brand_id, pr.brand_id, r.brand_id)
+       WHERE r.organization_id = $1 ${filters}
+         ${brandIdx ? `AND COALESCE(d.brand_id, pr.brand_id, r.brand_id) = $${brandIdx}` : ''}`);
+    if (showStockouts) parts.push(`
+      SELECT r.visit_date, p.name AS pdv_name, p.city AS pdv_city, b.name AS brand_name, e.full_name AS promoter_name,
+             pr.name AS product_name, pr.sku, 'stockout' AS type,
+             COALESCE(rup.qty_store, 0) AS qty_store, COALESCE(rup.qty_stock, 0) AS qty_stock,
+             COALESCE(rup.qty_store, 0) + COALESCE(rup.qty_stock, 0) AS total, rup.reason, rup.created_at
+        FROM product_ruptures rup
+        JOIN merch_routes r ON r.id = rup.route_id
+        LEFT JOIN pdvs p ON p.id = r.pdv_id
+        LEFT JOIN employees e ON e.id = r.promoter_id
+        LEFT JOIN merch_products pr ON pr.id = rup.product_id
+        LEFT JOIN merch_brands b ON b.id = COALESCE(pr.brand_id, r.brand_id)
+       WHERE r.organization_id = $1 ${filters}
+         ${brandIdx ? `AND COALESCE(pr.brand_id, r.brand_id) = $${brandIdx}` : ''}`);
+    if (!parts.length) return res.json([]);
+
+    const rows = (await query(`
+      SELECT * FROM (${parts.join(' UNION ALL ')}) o
+      ORDER BY o.visit_date DESC, o.pdv_name ASC NULLS LAST, o.product_name ASC NULLS LAST, o.created_at DESC
+      LIMIT 5000
+    `, params)).rows;
+    res.json(rows.map(({ created_at, ...r }) => r));
+  } catch (err) {
+    logError('merch-analytics.report.occurrences', err);
+    res.status(500).json({ error: 'Erro ao gerar relatório de avarias e rupturas' });
+  }
+});
+
 
 // ===== Charts: Route completion over time =====
 router.get('/charts/routes-timeline', authenticate, async (req, res) => {
@@ -735,6 +813,7 @@ router.get('/charts/routes-timeline', authenticate, async (req, res) => {
     if (date_to) { filters += ` AND r.visit_date <= $${idx}`; params.push(date_to); idx++; }
     if (locked.lockedBrandId) { filters += ` AND r.brand_id = $${idx}`; params.push(locked.lockedBrandId); idx++; }
     else if (locked.brand_id) { filters += ` AND r.brand_id = $${idx}`; params.push(locked.brand_id); idx++; }
+    if (req.query.city) { filters += cityClause('r', idx); params.push(req.query.city); idx++; }
 
     const rows = (await query(`
       SELECT r.visit_date::text as date,

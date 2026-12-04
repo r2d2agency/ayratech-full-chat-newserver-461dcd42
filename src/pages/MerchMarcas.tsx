@@ -45,7 +45,9 @@ const emptyBrand = {
   show_photos: true,
   show_stock: true,
   show_damages: true,
-  show_stockouts: true
+  show_stockouts: true,
+  show_dashboard: true,
+  show_analytics: true
 };
 
 export default function MerchMarcas() {
@@ -391,6 +393,14 @@ export default function MerchMarcas() {
                 <div className="flex items-center space-x-2">
                   <Checkbox id="show_stockouts" checked={form.show_stockouts} onCheckedChange={(v) => set('show_stockouts', v)} />
                   <Label htmlFor="show_stockouts" className="text-xs cursor-pointer">Ver Rupturas</Label>
+                </div>
+                <div className="flex items-center space-x-2">
+                  <Checkbox id="show_dashboard" checked={form.show_dashboard !== false} onCheckedChange={(v) => set('show_dashboard', v)} />
+                  <Label htmlFor="show_dashboard" className="text-xs cursor-pointer">Ver Dashboard</Label>
+                </div>
+                <div className="flex items-center space-x-2">
+                  <Checkbox id="show_analytics" checked={form.show_analytics !== false} onCheckedChange={(v) => set('show_analytics', v)} />
+                  <Label htmlFor="show_analytics" className="text-xs cursor-pointer">Ver Analítico</Label>
                 </div>
               </div>
               <p className="text-[10px] text-muted-foreground italic">Estas permissões afetam o que os usuários vinculados a esta marca poderão ver em seu dashboard exclusivo.</p>

@@ -29,6 +29,7 @@ import {
   useMerchInactivityReport, useMerchInactivityConfig,
 } from "@/hooks/use-merch-analytics";
 import { usePhotoBook } from "@/hooks/use-merch-routes";
+import { exportPhotosAsJpg } from "@/lib/photo-export";
 import { useToast } from "@/hooks/use-toast";
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LineChart, Line, PieChart, Pie, Cell,
@@ -37,7 +38,7 @@ import {
   BarChart3, Store, Building2, Package, User, Layers, Route, AlertTriangle,
   TrendingUp, TrendingDown, Camera, DollarSign, ShoppingCart, Clock, Target,
   Download, FileSpreadsheet, Sparkles, Filter, Calendar, FileText, CheckCircle2, XCircle, CalendarClock,
-  Settings, TimerReset, ChevronLeft, ChevronRight,
+  Settings, TimerReset, ChevronLeft, ChevronRight, CheckSquare,
 } from "lucide-react";
 import { AiAnalysisChat } from "@/components/merch/AiAnalysisChat";
 import { format, subDays, startOfWeek, startOfMonth } from "date-fns";
@@ -75,7 +76,7 @@ async function fetchTabData(tab: string, filters: any): Promise<any[]> {
     promotor: `/api/merch-analytics/report/promoter?${qs}`,
     produto: `/api/merch-analytics/report/product?${qs}`,
     categoria: `/api/merch-analytics/report/category?${qs}`,
-    avarias: `/api/merch-analytics/report/stockouts?${qs}`,
+    avarias: `/api/merch-analytics/report/occurrences?${qs}`,
     inatividade: `/api/merch-analytics/inactivity/report?${qs}`,
     analitico: `/api/merch-analytics/analytical?${qs}`,
   };
@@ -125,7 +126,7 @@ const COLUMN_LABELS: Record<string, Record<string, string>> = {
     total_stock: 'Estoque Total', expiries: 'Validade (registros)',
   },
   avarias: {
-    visit_date: 'Data', pdv_name: 'PDV', brand_name: 'Marca', promoter_name: 'Promotor',
+    visit_date: 'Data', pdv_name: 'PDV', pdv_city: 'Cidade', brand_name: 'Marca', promoter_name: 'Promotor',
     product_name: 'Produto', sku: 'SKU', type: 'Tipo', qty_store: 'Qtd. Loja',
     qty_stock: 'Qtd. Depósito', total: 'Total', reason: 'Motivo',
   },
@@ -419,6 +420,7 @@ export default function MerchRelatorios() {
   const [brandFilter, setBrandFilter] = useState('');
   const [pdvFilter, setPdvFilter] = useState('');
   const [promoterFilter, setPromoterFilter] = useState('');
+  const [cityFilter, setCityFilter] = useState('');
   const [groupPdv, setGroupPdv] = useState(true);
   const [exportOpen, setExportOpen] = useState(false);
   const [configForm, setConfigForm] = useState({ enabled: true, threshold_minutes: 20 });
@@ -432,8 +434,23 @@ export default function MerchRelatorios() {
   const brandRecord = (brands as any[]).find((b: any) => b.id === lockedBrandId) as any;
   // Aba Fotos: liberada quando NÃO é portal de marca, ou quando a marca tem show_photos ativo
   const photosEnabled = !lockedBrandId || brandRecord?.show_photos !== false;
+  // Abas Dashboard e Analítico: o cliente só vê se a marca liberar (Marcas > Permissões).
+  const dashboardEnabled = !lockedBrandId || brandRecord?.show_dashboard !== false;
+  const analyticsEnabled = !lockedBrandId || brandRecord?.show_analytics !== false;
   const { data: employees = [] } = useEmployees({ brand_id: lockedBrandId || undefined });
   const { data: pdvs = [] } = useQuery({ queryKey: ['rh-pdvs-list'], queryFn: () => api<any[]>('/api/promotor/rh/pdvs') });
+  const cities = useMemo(() => {
+    const set = new Set<string>();
+    (Array.isArray(pdvs) ? pdvs : []).forEach((p: any) => { const c = String(p?.city || '').trim(); if (c) set.add(c); });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [pdvs]);
+
+  // Se a aba aberta foi escondida para o cliente, vai para a primeira disponível.
+  useEffect(() => {
+    if ((tab === 'dashboard' && !dashboardEnabled) || (tab === 'analitico' && !analyticsEnabled)) {
+      setTab(dashboardEnabled ? 'dashboard' : analyticsEnabled ? 'analitico' : 'pdv');
+    }
+  }, [tab, dashboardEnabled, analyticsEnabled]);
   const { data: inactivityConfig } = useMerchInactivityConfig();
 
   const dateRange = useMemo(() => {
@@ -448,9 +465,11 @@ export default function MerchRelatorios() {
     date_to: dateRange.to,
     brand_id: (lockedBrandId || brandFilter) || undefined,
     pdv_id: pdvFilter || undefined,
-    promoter_id: promoterFilter || undefined,
+    // O cliente filtra por cidade; a equipe interna, por promotor.
+    promoter_id: (!lockedBrandId && promoterFilter) || undefined,
+    city: (lockedBrandId && cityFilter) || undefined,
     group_pdv: tab === 'produto' && groupPdv ? '1' : undefined,
-  }), [dateRange, lockedBrandId, brandFilter, pdvFilter, promoterFilter, tab, groupPdv]);
+  }), [dateRange, lockedBrandId, brandFilter, pdvFilter, promoterFilter, cityFilter, tab, groupPdv]);
 
   useEffect(() => {
     if (inactivityConfig) {
@@ -555,6 +574,19 @@ export default function MerchRelatorios() {
                 placeholder="Todos"
               />
             </div>
+            {lockedBrandId ? (
+            <div>
+              <label className="text-xs font-medium text-muted-foreground mb-1 block">Cidade</label>
+              <SearchableSelect
+                options={cities.map(c => ({ value: c, label: c }))}
+                value={cityFilter || ALL_VALUE}
+                onChange={v => setCityFilter(v === ALL_VALUE ? '' : v)}
+                allLabel="Todas"
+                allValue={ALL_VALUE}
+                placeholder="Todas"
+              />
+            </div>
+            ) : (
             <div>
               <label className="text-xs font-medium text-muted-foreground mb-1 block">Promotor</label>
               <SearchableSelect
@@ -566,14 +598,19 @@ export default function MerchRelatorios() {
                 placeholder="Todos"
               />
             </div>
+            )}
           </div>
         </Card>
 
         {/* Tabs */}
         <Tabs value={tab} onValueChange={setTab}>
           <TabsList className="flex-wrap h-auto gap-1">
+            {dashboardEnabled && (
             <TabsTrigger value="dashboard"><Target className="h-4 w-4 mr-1" />Dashboard</TabsTrigger>
+            )}
+            {analyticsEnabled && (
             <TabsTrigger value="analitico"><FileText className="h-4 w-4 mr-1" />Analítico</TabsTrigger>
+            )}
             <TabsTrigger value="pdv"><Store className="h-4 w-4 mr-1" />PDV</TabsTrigger>
             {!lockedBrandId && (
             <TabsTrigger value="marca"><Building2 className="h-4 w-4 mr-1" />Marca</TabsTrigger>
@@ -590,8 +627,12 @@ export default function MerchRelatorios() {
             <TabsTrigger value="avarias"><AlertTriangle className="h-4 w-4 mr-1" />Avarias/Rupturas</TabsTrigger>
           </TabsList>
 
+          {dashboardEnabled && (
           <TabsContent value="dashboard"><DashboardTab filters={filters} onNavigate={setTab} showFotos={photosEnabled} /></TabsContent>
+          )}
+          {analyticsEnabled && (
           <TabsContent value="analitico"><AnaliticoTab filters={filters} /></TabsContent>
+          )}
           <TabsContent value="pdv"><PDVTab filters={filters} /></TabsContent>
           {!lockedBrandId && (
           <TabsContent value="marca"><MarcaTab filters={filters} /></TabsContent>
@@ -951,14 +992,28 @@ function PromotorTab({ filters }: { filters: any }) {
   );
 }
 
+// Botão de exportar Excel usado nas abas (também aparece no portal do cliente)
+function ExcelButton({ onClick, disabled, label = 'Exportar Excel' }: { onClick: () => Promise<void>; disabled?: boolean; label?: string }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Button
+      variant="outline" size="sm" className="ml-auto" disabled={disabled || busy}
+      onClick={async () => { setBusy(true); try { await onClick(); } finally { setBusy(false); } }}
+    >
+      <FileSpreadsheet className="h-4 w-4 mr-1" />{busy ? 'Gerando…' : label}
+    </Button>
+  );
+}
+
 // ===== Produto Tab =====
 function ProdutoTab({ filters, groupPdv, onGroupPdvChange }: { filters: any; groupPdv: boolean; onGroupPdvChange: (v: boolean) => void }) {
   const { data: rows = [] } = useMerchReportProduct(filters);
   return (
     <div className="space-y-4">
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 flex-wrap">
         <Switch id="group-pdv" checked={groupPdv} onCheckedChange={onGroupPdvChange} />
         <Label htmlFor="group-pdv" className="text-sm">Separar listagem por PDV</Label>
+        <ExcelButton disabled={!rows.length} onClick={() => exportCurrentTabExcel('produto', filters, rows)} />
       </div>
       <Card>
         <CardContent className="p-0">
@@ -1263,25 +1318,60 @@ async function downloadPhoto(url: string, filename: string) {
 // ===== Fotos Tab (book de fotos somente leitura: filtros + visualização + download) =====
 function FotosTab({ filters }: { filters: any }) {
   const [typeFilter, setTypeFilter] = useState('');
+  const [sortMode, setSortMode] = useState<'date-pdv' | 'pdv-date'>('date-pdv');
   const [viewPhoto, setViewPhoto] = useState<any | null>(null);
   const [page, setPage] = useState(1);
+  // Seleção guarda a foto inteira, para valer entre páginas.
+  const [selected, setSelected] = useState<Map<string, any>>(new Map());
+  const [zipping, setZipping] = useState(false);
+  const [zipProgress, setZipProgress] = useState(0);
   const pageSize = 50;
   const { data: photoBook, isLoading, isFetching } = usePhotoBook({
     brand_id: filters.brand_id,
     pdv_id: filters.pdv_id,
     promoter_id: filters.promoter_id,
+    city: filters.city,
     date_from: filters.date_from,
     date_to: filters.date_to,
     photo_type: typeFilter || undefined,
+    sort: sortMode,
     page, pageSize,
   });
   const photos = photoBook?.photos || [];
   const totalPhotos = photoBook?.total ?? 0;
   const totalPages = photoBook?.totalPages ?? 1;
 
-  useEffect(() => { setPage(1); }, [
-    filters.brand_id, filters.pdv_id, filters.promoter_id, filters.date_from, filters.date_to, typeFilter,
+  useEffect(() => { setPage(1); setSelected(new Map()); }, [
+    filters.brand_id, filters.pdv_id, filters.promoter_id, filters.city, filters.date_from, filters.date_to, typeFilter,
   ]);
+  useEffect(() => { setPage(1); }, [sortMode]);
+
+  const toggleOne = (p: any) => setSelected(prev => {
+    const next = new Map(prev);
+    if (next.has(p.id)) next.delete(p.id); else next.set(p.id, p);
+    return next;
+  });
+  const pageAllSelected = photos.length > 0 && photos.every((p: any) => selected.has(p.id));
+  const togglePage = () => setSelected(prev => {
+    const next = new Map(prev);
+    photos.forEach((p: any) => { if (pageAllSelected) next.delete(p.id); else next.set(p.id, p); });
+    return next;
+  });
+  const downloadSelected = async () => {
+    const list = Array.from(selected.values());
+    if (!list.length) return;
+    setZipping(true); setZipProgress(0);
+    try {
+      const { ok, failed } = await exportPhotosAsJpg(list, {
+        zipName: `fotos-${filters.date_from || ''}_${filters.date_to || ''}`,
+        onProgress: (done, total) => setZipProgress(Math.round((done / total) * 100)),
+      });
+      if (!ok) alert('Não foi possível baixar as fotos selecionadas.');
+      else if (failed) alert(`${ok} foto(s) baixada(s); ${failed} não puderam ser baixadas.`);
+    } finally {
+      setZipping(false);
+    }
+  };
 
   const typeOptions = useMemo(() => {
     const seen = new Map<string, number>();
@@ -1307,10 +1397,38 @@ function FotosTab({ filters }: { filters: any }) {
               </SelectContent>
             </Select>
           </div>
+          <div>
+            <label className="text-xs font-medium text-muted-foreground mb-1 block">Ordenação</label>
+            <Select value={sortMode} onValueChange={v => setSortMode(v as any)}>
+              <SelectTrigger className="w-44"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="date-pdv">Data → Loja</SelectItem>
+                <SelectItem value="pdv-date">Loja → Data</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
           <p className="text-xs text-muted-foreground pb-2">
             Página {page} de {totalPages} • {photos.length} exibidas de {totalPhotos.toLocaleString('pt-BR')} foto(s) — use os filtros para reduzir.
           </p>
         </div>
+        {photos.length > 0 && (
+          <div className="flex items-center gap-2 flex-wrap mt-3">
+            <Button variant="outline" size="sm" onClick={togglePage}>
+              <CheckSquare className="h-4 w-4 mr-1" />
+              {pageAllSelected ? 'Desmarcar esta página' : 'Selecionar esta página'}
+            </Button>
+            {selected.size > 0 && (
+              <>
+                <Badge>{selected.size} selecionada(s)</Badge>
+                <Button size="sm" disabled={zipping} onClick={downloadSelected}>
+                  <Download className="h-4 w-4 mr-1" />
+                  {zipping ? `Preparando ${zipProgress}%` : selected.size === 1 ? 'Baixar foto' : 'Baixar selecionadas (.zip)'}
+                </Button>
+                <Button variant="ghost" size="sm" disabled={zipping} onClick={() => setSelected(new Map())}>Limpar seleção</Button>
+              </>
+            )}
+          </div>
+        )}
       </Card>
 
       {photos.length === 0 && (
@@ -1320,8 +1438,12 @@ function FotosTab({ filters }: { filters: any }) {
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
         {photos.map((p: any) => {
           const src = resolveMediaUrl(p.photo_url);
+          const isSel = selected.has(p.id);
           return (
-            <Card key={p.id} className="overflow-hidden">
+            <Card key={p.id} className={`overflow-hidden relative ${isSel ? 'ring-2 ring-primary' : ''}`}>
+              <div className="absolute top-2 left-2 z-10 rounded bg-background/80 p-0.5" onClick={e => e.stopPropagation()}>
+                <Checkbox checked={isSel} onCheckedChange={() => toggleOne(p)} aria-label="Selecionar foto" />
+              </div>
               {src ? (
                 <img
                   src={src}
@@ -1422,6 +1544,10 @@ function AvariasTab({ filters }: { filters: any }) {
 
   return (
     <div className="space-y-4">
+      <div className="flex justify-end">
+        {/* Exporta cada ocorrência (data, PDV, produto, tipo, quantidades, motivo), não só o ranking */}
+        <ExcelButton label="Exportar avarias e rupturas (Excel)" onClick={() => exportCurrentTabExcel('avarias', filters)} />
+      </div>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <Card>
           <CardHeader className="pb-2"><CardTitle className="text-sm flex items-center gap-2"><Store className="h-4 w-4" />PDVs com Mais Problemas</CardTitle></CardHeader>

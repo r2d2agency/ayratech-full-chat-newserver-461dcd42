@@ -175,6 +175,8 @@ async function ensureMerchandisingInfra() {
     `DO $$ BEGIN ALTER TABLE merch_brands ADD COLUMN IF NOT EXISTS show_stock BOOLEAN DEFAULT true; EXCEPTION WHEN others THEN NULL; END $$`,
     `DO $$ BEGIN ALTER TABLE merch_brands ADD COLUMN IF NOT EXISTS show_damages BOOLEAN DEFAULT true; EXCEPTION WHEN others THEN NULL; END $$`,
     `DO $$ BEGIN ALTER TABLE merch_brands ADD COLUMN IF NOT EXISTS show_stockouts BOOLEAN DEFAULT true; EXCEPTION WHEN others THEN NULL; END $$`,
+    `DO $$ BEGIN ALTER TABLE merch_brands ADD COLUMN IF NOT EXISTS show_dashboard BOOLEAN DEFAULT true; EXCEPTION WHEN others THEN NULL; END $$`,
+    `DO $$ BEGIN ALTER TABLE merch_brands ADD COLUMN IF NOT EXISTS show_analytics BOOLEAN DEFAULT true; EXCEPTION WHEN others THEN NULL; END $$`,
     // Marcas antigas podem ter ficado com `status` NULL (o PUT aceitava
     // `status` vazio e gravava NULL). O gate de criação de rotas exige
     // `status = 'active'`, então um NULL derrubava a criação da rota.
@@ -244,12 +246,12 @@ router.post('/brands', async (req, res) => {
   try {
     await ensureMerchandisingInfra();
     const orgId = req.orgId;
-    const { name, internal_code, razao_social, cnpj, logo_url, description, segment, responsible, phone, email, status, notes, street, number, neighborhood, city, zip, show_routes, show_photos, show_stock, show_damages, show_stockouts } = req.body;
+    const { name, internal_code, razao_social, cnpj, logo_url, description, segment, responsible, phone, email, status, notes, street, number, neighborhood, city, zip, show_routes, show_photos, show_stock, show_damages, show_stockouts, show_dashboard, show_analytics } = req.body;
     const code = (internal_code && String(internal_code).trim()) || await nextBrandInternalCode(orgId);
     const r = await query(
-      `INSERT INTO merch_brands (organization_id, name, internal_code, razao_social, cnpj, logo_url, description, segment, responsible, phone, email, status, notes, street, number, neighborhood, city, zip, show_routes, show_photos, show_stock, show_damages, show_stockouts)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23) RETURNING *`,
-      [orgId, name, code, razao_social, cnpj, logo_url, description, segment, responsible, phone, email, status || 'active', notes, street, number, neighborhood, city, zip, show_routes ?? true, show_photos ?? true, show_stock ?? true, show_damages ?? true, show_stockouts ?? true]
+      `INSERT INTO merch_brands (organization_id, name, internal_code, razao_social, cnpj, logo_url, description, segment, responsible, phone, email, status, notes, street, number, neighborhood, city, zip, show_routes, show_photos, show_stock, show_damages, show_stockouts, show_dashboard, show_analytics)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25) RETURNING *`,
+      [orgId, name, code, razao_social, cnpj, logo_url, description, segment, responsible, phone, email, status || 'active', notes, street, number, neighborhood, city, zip, show_routes ?? true, show_photos ?? true, show_stock ?? true, show_damages ?? true, show_stockouts ?? true, show_dashboard ?? true, show_analytics ?? true]
     );
     res.json(r.rows[0]);
   } catch (e) { logError('create brand', e); res.status(500).json({ error: e.message }); }
@@ -270,7 +272,7 @@ router.get('/brands/:id/check-future-routes', async (req, res) => {
 
 router.put('/brands/:id', async (req, res) => {
   try {
-    const { name, internal_code, razao_social, cnpj, logo_url, description, segment, responsible, phone, email, status, notes, street, number, neighborhood, city, zip, show_routes, show_photos, show_stock, show_damages, show_stockouts } = req.body;
+    const { name, internal_code, razao_social, cnpj, logo_url, description, segment, responsible, phone, email, status, notes, street, number, neighborhood, city, zip, show_routes, show_photos, show_stock, show_damages, show_stockouts, show_dashboard, show_analytics } = req.body;
     
     // Se estiver inativando a marca, remove ela de rotas futuras
     if (status === 'inactive') {
@@ -300,8 +302,8 @@ router.put('/brands/:id', async (req, res) => {
     }
 
     const r = await query(
-      `UPDATE merch_brands SET name=$1, internal_code=COALESCE(NULLIF($2,''), internal_code), razao_social=$3, cnpj=$4, logo_url=$5, description=$6, segment=$7, responsible=$8, phone=$9, email=$10, status=COALESCE(NULLIF($11,''), status), notes=$12, street=$13, number=$14, neighborhood=$15, city=$16, zip=$17, show_routes=$18, show_photos=$19, show_stock=$20, show_damages=$21, show_stockouts=$22, updated_at=NOW() WHERE id=$23 AND organization_id=$24 RETURNING *`,
-      [name, internal_code || '', razao_social, cnpj, logo_url, description, segment, responsible, phone, email, status, notes, street, number, neighborhood, city, zip, show_routes ?? true, show_photos ?? true, show_stock ?? true, show_damages ?? true, show_stockouts ?? true, req.params.id, req.orgId]
+      `UPDATE merch_brands SET name=$1, internal_code=COALESCE(NULLIF($2,''), internal_code), razao_social=$3, cnpj=$4, logo_url=$5, description=$6, segment=$7, responsible=$8, phone=$9, email=$10, status=COALESCE(NULLIF($11,''), status), notes=$12, street=$13, number=$14, neighborhood=$15, city=$16, zip=$17, show_routes=$18, show_photos=$19, show_stock=$20, show_damages=$21, show_stockouts=$22, show_dashboard=$25, show_analytics=$26, updated_at=NOW() WHERE id=$23 AND organization_id=$24 RETURNING *`,
+      [name, internal_code || '', razao_social, cnpj, logo_url, description, segment, responsible, phone, email, status, notes, street, number, neighborhood, city, zip, show_routes ?? true, show_photos ?? true, show_stock ?? true, show_damages ?? true, show_stockouts ?? true, req.params.id, req.orgId, show_dashboard ?? true, show_analytics ?? true]
     );
     res.json(r.rows[0]);
   } catch (e) { logError('update brand', e); res.status(500).json({ error: e.message }); }
