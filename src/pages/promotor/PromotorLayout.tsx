@@ -5,8 +5,6 @@ import { Home, FileText, Clock, Upload, Settings, LogOut, Bell, X, Users, Refres
 import { useOfflineSync, OfflineSyncProvider } from "@/hooks/use-offline-sync";
 import { useLiveQuery } from "dexie-react-hooks";
 import { db } from "@/lib/offline-db";
-import { useQueryClient } from "@tanstack/react-query";
-import { clearOfflineCache } from "@/lib/offline-cache";
 import { PROMOTOR_AUTH_INVALID_EVENT, isPromotorTokenExpired } from "@/lib/promotor-session";
 import { cn } from "@/lib/utils";
 import { usePromotorNotifications, usePromotorMarkRead, useLocationTracking } from "@/hooks/use-promotor";
@@ -56,7 +54,6 @@ function PromotorLayoutInner({ children }: PromotorLayoutProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const { branding } = useBranding();
-  const qc = useQueryClient();
   const [showNotifications, setShowNotifications] = useState(false);
   const { isOnline, isSyncing, sync } = useOfflineSync();
   
@@ -102,9 +99,9 @@ function PromotorLayoutInner({ children }: PromotorLayoutProps) {
   }, [isOnline, navigate]);
 
   const handleLogout = () => {
-    if (!isOnline && !window.confirm('Você está sem internet. Se sair agora, só poderá entrar de novo com conexão. Sair mesmo assim?')) return;
     if (totalPending > 0 && !window.confirm(`Há ${totalPending} item(ns) ainda não enviados. Eles só serão enviados quando VOCÊ entrar de novo neste aparelho. Sair mesmo assim?`)) return;
-    void clearOfflineCache(qc);
+    // As rotas baixadas ficam no aparelho para o login sem internet; se outro
+    // colaborador entrar, o login apaga esse cache.
     localStorage.removeItem('promotor_token');
     localStorage.removeItem('promotor_employee');
     localStorage.removeItem('supervisor_token');

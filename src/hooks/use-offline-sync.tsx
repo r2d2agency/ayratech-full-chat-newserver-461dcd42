@@ -656,6 +656,12 @@ function useOfflineSyncState() {
         }
         // Recusa definitiva: a tela volta a mostrar o estado do servidor.
         if (!call.url.includes('/promotor/pdv-checkout')) await clearActionForCall(call);
+        // Foto ANTES recusada pelo servidor: a categoria volta a pedir a foto.
+        const beforeMatch = call.url.match(/\/promotor\/routes\/([^/]+)\/categories\/([^/]+)\/photo$/);
+        if (beforeMatch) {
+          const rbId = (typeof call.body === 'object' && call.body?.route_brand_id) || 'null';
+          await db.offline_category_states.delete(`category-before:${beforeMatch[1]}:${beforeMatch[2]}:${rbId}`).catch(() => {});
+        }
 
         const errorCode = response?.error_code || response?.code || (typeof response?.error === 'string' ? null : null);
         const details = response?.details || {};

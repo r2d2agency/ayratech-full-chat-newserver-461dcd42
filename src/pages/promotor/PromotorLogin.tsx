@@ -3,6 +3,7 @@ import { Navigate, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { decodePromotorToken, getPromotorSessionPath } from "@/lib/promotor-session";
 import { clearOfflineCache } from "@/lib/offline-cache";
+import { saveOfflineLogin, tryOfflineLogin, isNetworkFailure } from "@/lib/offline-login";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -22,29 +23,63 @@ export default function PromotorLogin() {
   // Avaliado uma vez, ao abrir: sessão salva não pede senha de novo.
   const [sessionPath] = useState(() => getPromotorSessionPath());
 
+  // Grava a sessão e abre o app (com internet ou pela cópia offline).
+  const enterWith = async (token: string, employee: any) => {
+    // Outro colaborador no mesmo aparelho não pode ver os dados do anterior.
+    const previous = JSON.parse(localStorage.getItem('promotor_employee') || '{}')?.id;
+    if (previous !== decodePromotorToken(token)?.employeeId) await clearOfflineCache(qc);
+    localStorage.setItem('promotor_token', token);
+    localStorage.setItem('promotor_employee', JSON.stringify(employee));
+  };
+
+  // Sem internet no PDV: entra com a sessão guardada no último login com rede.
+  const loginOffline = async (): Promise<boolean> => {
+    const result = await tryOfflineLogin(login, password);
+    if (result.ok === false) {
+      const description = result.reason === 'wrong_password'
+        ? 'Senha incorreta.'
+        : result.reason === 'unsupported'
+          ? 'Este aparelho não permite entrar sem internet. Conecte-se para entrar.'
+          : 'Para entrar sem internet, faça um login com internet neste aparelho pelo menos uma vez.';
+      toast({ title: 'Sem internet', description, variant: 'destructive' });
+      return false;
+    }
+    const { token, employee } = result.session;
+    await enterWith(token, employee);
+    navigate(employee?.agency?.uses_merchandising === false || employee?.is_access_only ? '/acesso/promotor/home' : '/promotor/home');
+    toast({ title: 'Entrou sem internet', description: 'Tudo que você fizer fica no aparelho e é enviado quando a internet voltar.' });
+    return true;
+  };
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!navigator.onLine) {
-      toast({ title: 'Sem internet', description: 'O primeiro acesso precisa de conexão. Depois de entrar, o app funciona offline.', variant: 'destructive' });
-      return;
-    }
     setLoading(true);
     try {
+      if (!navigator.onLine) {
+        await loginOffline();
+        return;
+      }
       const apiUrl = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
-      const res = await fetch(`${apiUrl}/api/promotor/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ login, password }),
-      });
+      let res: Response;
+      try {
+        res = await fetch(`${apiUrl}/api/promotor/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ login, password }),
+        });
+      } catch (netErr) {
+        // iPhone diz "online" mesmo sem sinal: a falha de rede cai no login offline.
+        if (isNetworkFailure(netErr)) { await loginOffline(); return; }
+        throw netErr;
+      }
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Erro no login');
 
-      // Outro colaborador no mesmo aparelho não pode ver os dados do anterior.
-      const previous = JSON.parse(localStorage.getItem('promotor_employee') || '{}')?.id;
-      if (previous !== decodePromotorToken(data.token)?.employeeId) await clearOfflineCache(qc);
-
-      localStorage.setItem('promotor_token', data.token);
-      localStorage.setItem('promotor_employee', JSON.stringify(data.employee));
+      await enterWith(data.token, data.employee);
+      // Cópia criptografada para entrar sem internet nos próximos acessos.
+      if (!data.employee?.force_password_change) {
+        await saveOfflineLogin(login, password, { token: data.token, employee: data.employee }).catch(() => {});
+      }
 
       if (data.employee.force_password_change) {
         navigate('/promotor/trocar-senha');

@@ -243,6 +243,20 @@ function CategoryPreparation({ category, catId, routeBrandId, categoryName, rout
         longitude: pos?.coords.longitude,
       };
 
+      // Estado local da categoria: sair e voltar (ou o app fechar) sem
+      // internet não pode pedir a foto ANTES de novo.
+      await db.offline_category_states.put({
+        key: `category-before:${routeId}:${catId}:${routeBrandId || 'null'}`,
+        accountKey: offlineAccountKey(),
+        routeId,
+        categoryId: catId,
+        routeBrandId: routeBrandId || null,
+        photoType: 'before',
+        photoCount: effective.length,
+        status: 'pending',
+        updatedAt: Date.now(),
+      }).catch(() => { /* a fila abaixo também é evidência */ });
+
       // Always use background queue for photo-related actions for performance
       await queueApiCall({
         url: `/api/merch/promotor/routes/${routeId}/categories/${catId}/photo`,
@@ -487,6 +501,13 @@ function ExtraPointPhotoGate({ catId, routeBrandId, categoryName, routeId, pdvNa
 }
 
 // ===== Category After Photo Gate (required to close/complete category) =====
+function offlineAccountKey(): string | null {
+  const userId = localStorage.getItem('user_id') || localStorage.getItem('promotor_employee_id') || localStorage.getItem('employee_id');
+  const organizationId = localStorage.getItem('organization_id') || localStorage.getItem('org_id') || '';
+  const authDomain = localStorage.getItem('auth_type') || 'promotor';
+  return userId ? `${authDomain}:${organizationId}:${userId}` : null;
+}
+
 function CategoryAfterPhotoGate({ catId, routeBrandId, categoryName, routeId, pdvName, brandName, promotorName, qualityConfig, minPhotos, beforePhotoUrl, afterOnly, onCompleted, onCaptureOptimistic }: {
   catId: string; routeBrandId?: string; categoryName: string; routeId: string; pdvName: string; brandName: string; promotorName?: string; qualityConfig?: PhotoQualityConfig; minPhotos: number; beforePhotoUrl?: string | null; afterOnly?: boolean; onCompleted: () => void; onCaptureOptimistic?: (url: string, type: string) => void;
 }) {
@@ -1115,8 +1136,14 @@ export default function PromotorRota() {
         .where('routeId').equals(id)
         .toArray();
       const restored: Record<string, boolean> = {};
+      const restoredBefore: Record<string, boolean> = {};
       for (const state of localStates) {
-        if (cancelled || state.accountKey !== accountKey || state.photoType !== 'after' || state.status === 'failed') continue;
+        if (cancelled || state.accountKey !== accountKey || state.status === 'failed') continue;
+        if (state.photoType === 'before') {
+          restoredBefore[`${state.categoryId}_${state.routeBrandId || 'null'}`] = true;
+          continue;
+        }
+        if (state.photoType !== 'after') continue;
         const key = `${state.categoryId}_${state.routeBrandId || 'null'}`;
         restored[key] = true;
         const group = Object.values(groupedExecs).find((item: any) =>
@@ -1129,17 +1156,34 @@ export default function PromotorRota() {
       }
       // A chamada de categoria pode ainda não ter sido gravada quando a
       // captura acabou; o upload pendente também é evidência local da foto.
-      const hasPendingPhoto = queuedUploads.some(upload => upload.accountKey === accountKey && upload.status !== 'failed' && upload.localId);
+      // Uploads que já pertencem a uma foto ANTES enfileirada não contam aqui.
+      const beforeUploadIds = new Set<string>();
+      for (const call of queuedCalls) {
+        if (call.accountKey !== accountKey || !/\/categories\/[^/]+\/photo$/.test(call.url)) continue;
+        for (const localId of call.dependsOnUploadIds || (call.dependsOnUploadId ? [call.dependsOnUploadId] : [])) beforeUploadIds.add(localId);
+      }
+      const hasPendingPhoto = queuedUploads.some(upload => upload.accountKey === accountKey && upload.status !== 'failed' && upload.localId && !beforeUploadIds.has(upload.localId));
       if (hasPendingPhoto && Object.keys(groupedExecs).length === 1) {
         restored[Object.keys(groupedExecs)[0]] = true;
         const onlyGroup = groupedExecs[Object.keys(groupedExecs)[0]];
         restored[`${onlyGroup.catId}_${onlyGroup.execs[0]?.route_brand_id || 'null'}`] = true;
       }
+      const queuedPhotos: any[] = [];
       for (const call of queuedCalls) {
         if (cancelled || call.accountKey !== accountKey || !call.url.includes(`/promotor/routes/${id}/categories/`)) continue;
         const match = call.url.match(/\/categories\/([^/]+)\/(photo|after-photo)$/);
         if (!match) continue;
         const body: any = call.body || {};
+        const photoType = match[2] === 'photo' ? 'category_before' : 'category_after';
+        const urls: string[] = Array.isArray(body.photos) && body.photos.length ? body.photos : (body.photo_url ? [body.photo_url] : []);
+        for (const url of urls) {
+          if (url) queuedPhotos.push({ photo_url: url, photo_type: photoType, category_id: match[1], route_brand_id: body.route_brand_id || null });
+        }
+        if (match[2] === 'photo') {
+          // Foto ANTES na fila: libera os produtos, não conta como DEPOIS.
+          restoredBefore[`${match[1]}_${body.route_brand_id || 'null'}`] = true;
+          continue;
+        }
         const key = `${body.route_brand_id ? match[1] + '_' + body.route_brand_id : match[1]}`;
         restored[key] = true;
         // Também restaura a chave pelo nome do grupo visual, quando existir.
@@ -1163,7 +1207,16 @@ export default function PromotorRota() {
         }
       } catch { /* armazenamento local indisponível */ }
     });
+      if (cancelled) return;
       if (Object.keys(restored).length) setOptimisticAfterPhoto(prev => ({ ...restored, ...prev }));
+      if (Object.keys(restoredBefore).length) setOptimisticBeforeUnlock(prev => ({ ...restoredBefore, ...prev }));
+      if (queuedPhotos.length) {
+        setOptimisticPhotos(prev => {
+          const seen = new Set(prev.map((p: any) => `${p.photo_type}|${p.photo_url}`));
+          const add = queuedPhotos.filter((p) => !seen.has(`${p.photo_type}|${p.photo_url}`));
+          return add.length ? [...prev, ...add] : prev;
+        });
+      }
     };
     void restoreFromQueue();
     return () => { cancelled = true; };
