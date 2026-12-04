@@ -397,6 +397,18 @@ export function useRotatePhoto() {
   });
 }
 
+export function useDeletePhotos() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (ids: string[]) =>
+      api<{ ok: boolean; deleted: number; not_found: number }>(`/api/merch/photo-book/delete`, { method: 'POST', body: { ids } }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['photo-book'] });
+      qc.invalidateQueries({ queryKey: ['merch-route'] });
+    },
+  });
+}
+
 // Route Authors
 export function useRouteAuthors(routeId?: string) {
   return useQuery({

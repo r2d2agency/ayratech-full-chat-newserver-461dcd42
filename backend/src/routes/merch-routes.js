@@ -2978,6 +2978,91 @@ router.patch('/photos/:id/rotate', authenticate, async (req, res) => {
   }
 });
 
+// ===== EXCLUIR FOTOS DO BOOK =====
+// Uma foto pode estar em live_photo_books e em route_photos (mesma rota e URL):
+// apaga das duas, senão a cópia que sobra continua aparecendo no Book.
+// O arquivo no storage é mantido. Portal da marca não pode excluir.
+const PHOTO_DELETE_ROLES = ['owner', 'admin', 'manager', 'supervisor'];
+router.post('/photo-book/delete', authenticate, async (req, res) => {
+  let client;
+  try {
+    const ids = Array.from(new Set((Array.isArray(req.body?.ids) ? req.body.ids : []).map(String)))
+      .filter((id) => /^[0-9a-f-]{36}$/i.test(id));
+    if (!ids.length) return res.status(400).json({ error: 'Nenhuma foto informada' });
+    if (ids.length > 200) return res.status(400).json({ error: 'Exclua no máximo 200 fotos por vez' });
+
+    const mem = await query('SELECT organization_id, brand_id, role FROM organization_members WHERE user_id=$1 LIMIT 1', [req.userId]);
+    if (!mem.rows.length) return res.status(403).json({ error: 'Sem organização' });
+    const { organization_id: orgId, brand_id: lockedBrandId, role } = mem.rows[0];
+    const su = await query('SELECT is_superadmin FROM users WHERE id=$1', [req.userId]);
+    const isSu = !!su.rows[0]?.is_superadmin;
+    if (!isSu && (lockedBrandId || !PHOTO_DELETE_ROLES.includes(role))) {
+      return res.status(403).json({ error: 'Sem permissão para excluir fotos' });
+    }
+
+    client = await pool.connect();
+    const q = (sql, params) => client.query(sql, params);
+    await q('BEGIN');
+
+    // Localiza cada foto (route_id + photo_url) nas duas tabelas, sempre dentro da organização.
+    const found = (await q(
+      `SELECT lpb.id, lpb.route_id, lpb.photo_url FROM live_photo_books lpb
+        WHERE lpb.id = ANY($1::uuid[]) AND lpb.organization_id = $2
+       UNION ALL
+       SELECT rp.id, rp.route_id, rp.photo_url FROM route_photos rp
+         JOIN merch_routes r ON r.id = rp.route_id
+        WHERE rp.id = ANY($1::uuid[]) AND r.organization_id = $2`,
+      [ids, orgId]
+    )).rows;
+    if (!found.length) {
+      await q('ROLLBACK');
+      return res.status(404).json({ error: 'Foto não encontrada' });
+    }
+
+    let deleted = 0;
+    const done = new Set();
+    const audits = [];
+    for (const f of found) {
+      const key = f.route_id ? `${f.route_id}|${f.photo_url}` : `id|${f.id}`;
+      if (done.has(key)) continue;
+      done.add(key);
+      if (f.route_id) {
+        const a = await q(
+          `DELETE FROM live_photo_books WHERE organization_id=$1 AND (id=$2 OR (route_id=$3 AND photo_url=$4))`,
+          [orgId, f.id, f.route_id, f.photo_url]
+        );
+        const b = await q(
+          `DELETE FROM route_photos WHERE id=$1 OR (route_id=$2 AND photo_url=$3)`,
+          [f.id, f.route_id, f.photo_url]
+        );
+        if (a.rowCount + b.rowCount > 0) { deleted += 1; audits.push(f); }
+      } else {
+        const a = await q(`DELETE FROM live_photo_books WHERE id=$1 AND organization_id=$2`, [f.id, orgId]);
+        deleted += a.rowCount > 0 ? 1 : 0;
+      }
+    }
+
+    await q('COMMIT');
+    // Auditoria fora da transação: uma falha aqui não desfaz a exclusão.
+    for (const f of audits) {
+      await query(
+        `INSERT INTO route_edit_audit_logs (route_id, field_changed, old_value, edited_by, editor_role, source, reason, route_was_completed)
+         SELECT $1, 'photo_removed', $2, $3, $4, 'web', 'Excluída no Book de Fotos', status = 'completed'
+           FROM merch_routes WHERE id=$1`,
+        [f.route_id, f.photo_url, req.userId, isSu ? 'superadmin' : role]
+      ).catch((e) => logWarn('photo-book.delete.audit_failed', { routeId: f.route_id, error: e?.message }));
+    }
+    logInfo('photo-book.delete', { userId: req.userId, requested: ids.length, deleted });
+    res.json({ ok: true, deleted, not_found: ids.length - found.length });
+  } catch (err) {
+    if (client) await client.query('ROLLBACK').catch(() => {});
+    logError('photo-book-delete', err);
+    res.status(500).json({ error: 'Erro ao excluir fotos' });
+  } finally {
+    if (client) client.release();
+  }
+});
+
 // ===== PHOTO BOOK SHARE (create token) =====
 router.post('/photo-book/share', authenticate, async (req, res) => {
   try {

@@ -3,7 +3,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
-import { ZoomIn, ZoomOut, RotateCw, RotateCcw, Download, Camera, ChevronLeft, ChevronRight } from 'lucide-react';
+import { ZoomIn, ZoomOut, RotateCw, RotateCcw, Download, Camera, ChevronLeft, ChevronRight, Trash2 } from 'lucide-react';
 import { resolveMediaUrl } from '@/lib/media';
 import { downloadPhotoAsJpg, type ExportablePhoto } from '@/lib/photo-export';
 
@@ -18,9 +18,11 @@ interface PhotoLightboxProps {
   onRotate?: (delta: number) => Promise<number | void> | void;
   onPrev?: () => void;
   onNext?: () => void;
+  /** Mostra o botão "Excluir foto"; a confirmação fica com quem chama. */
+  onDelete?: () => void;
 }
 
-export function PhotoLightbox({ photo, onClose, typeLabels = {}, onRotate, onPrev, onNext }: PhotoLightboxProps) {
+export function PhotoLightbox({ photo, onClose, typeLabels = {}, onRotate, onPrev, onNext, onDelete }: PhotoLightboxProps) {
   const [zoom, setZoom] = useState(1);
   const [downloading, setDownloading] = useState(false);
 
@@ -100,6 +102,11 @@ export function PhotoLightbox({ photo, onClose, typeLabels = {}, onRotate, onPre
             >
               <Download className="h-4 w-4 mr-1" /> {downloading ? 'Gerando…' : 'Baixar JPG'}
             </Button>
+            {onDelete && (
+              <Button size="sm" variant="destructive" className="ml-auto" onClick={onDelete}>
+                <Trash2 className="h-4 w-4 mr-1" /> Excluir foto
+              </Button>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-2 text-xs">

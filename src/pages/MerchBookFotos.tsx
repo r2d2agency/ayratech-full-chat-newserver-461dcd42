@@ -8,7 +8,9 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
-import { usePhotoBook, useRotatePhoto } from "@/hooks/use-merch-routes";
+import { usePhotoBook, useRotatePhoto, useDeletePhotos } from "@/hooks/use-merch-routes";
+import { useAuth } from "@/contexts/AuthContext";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { useBrands, useCategories } from "@/hooks/use-merchandising";
 import { usePDVs } from "@/hooks/use-promotor";
 import { usePromoters } from "@/hooks/use-access-control";
@@ -16,7 +18,7 @@ import { useEmployees } from "@/hooks/use-rh";
 import { useRedes } from "@/hooks/use-price-research";
 import { resolveMediaUrl } from "@/lib/media";
 import { format, startOfMonth, endOfMonth } from "date-fns";
-import { Camera, Image, Eye, Calendar, MapPin, Tag, User, ZoomIn, FileText, CheckSquare, RotateCw, RotateCcw, ChevronDown, ChevronLeft, ChevronRight, X, Download } from "lucide-react";
+import { Camera, Image, Eye, Calendar, MapPin, Tag, User, ZoomIn, FileText, CheckSquare, RotateCw, RotateCcw, ChevronDown, ChevronLeft, ChevronRight, X, Download, Trash2 } from "lucide-react";
 import { BookEditorDialog } from "@/components/merch/BookEditorDialog";
 import { exportPhotosAsJpg } from "@/lib/photo-export";
 import { PhotoLightbox } from "@/components/merch/PhotoLightbox";
@@ -103,6 +105,11 @@ export default function MerchBookFotos() {
   const [page, setPage] = useState(1);
   const pageSize = 50;
   const rotateMut = useRotatePhoto();
+  const deleteMut = useDeletePhotos();
+  const { user } = useAuth();
+  // O backend confere de novo; aqui só esconde o botão de quem não pode excluir.
+  const canDelete = !user?.brand_id && ['owner', 'admin', 'manager', 'supervisor'].includes(user?.role || '');
+  const [deleteIds, setDeleteIds] = useState<string[] | null>(null);
 
   const { data: brands = [] } = useBrands();
   const { data: pdvs = [] } = usePDVs();
@@ -257,6 +264,24 @@ export default function MerchBookFotos() {
     }
   };
 
+  const handleDelete = async () => {
+    const ids = deleteIds || [];
+    if (!ids.length) return;
+    try {
+      const r = await deleteMut.mutateAsync(ids);
+      toast.success(r.deleted === 1 ? 'Foto excluída' : `${r.deleted} fotos excluídas`);
+      setSelectedIds(prev => {
+        const next = new Set(prev);
+        ids.forEach(id => next.delete(id));
+        return next;
+      });
+      if (viewPhoto && ids.includes(viewPhoto.id)) setViewPhoto(null);
+      setDeleteIds(null);
+    } catch (e: any) {
+      toast.error(e?.message || 'Não foi possível excluir as fotos');
+    }
+  };
+
 
   // Get the first brand name from selection for the editor
   const firstBrand = selectedPhotos.length > 0 ? selectedPhotos[0].brand_name : '';
@@ -365,6 +390,11 @@ export default function MerchBookFotos() {
                   <Download className="h-4 w-4 mr-1" />
                   {exporting ? `Exportando ${exportProgress}%` : 'Exportar JPG'}
                 </Button>
+                {canDelete && (
+                  <Button size="sm" variant="destructive" onClick={() => setDeleteIds(Array.from(selectedIds))}>
+                    <Trash2 className="h-4 w-4 mr-1" /> Excluir
+                  </Button>
+                )}
               </>
             )}
 
@@ -543,7 +573,31 @@ export default function MerchBookFotos() {
             setViewPhoto({ ...viewPhoto, rotation: r.rotation });
           } catch { toast.error('Não foi possível girar a foto'); }
         }}
+        onDelete={canDelete && viewPhoto ? () => setDeleteIds([viewPhoto.id]) : undefined}
       />
+
+      <AlertDialog open={!!deleteIds} onOpenChange={(o) => { if (!o && !deleteMut.isPending) setDeleteIds(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {deleteIds?.length === 1 ? 'Excluir esta foto?' : `Excluir ${deleteIds?.length || 0} fotos?`}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              A foto sai do Book de Fotos e da rota em que foi tirada. Essa ação não pode ser desfeita.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteMut.isPending}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deleteMut.isPending}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={(e) => { e.preventDefault(); handleDelete(); }}
+            >
+              {deleteMut.isPending ? 'Excluindo…' : 'Excluir'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
 
       {/* Book Editor */}
