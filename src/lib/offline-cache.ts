@@ -5,7 +5,7 @@ import { dehydrate, hydrate, type QueryClient } from '@tanstack/react-query';
 import { decodePromotorToken } from './promotor-session';
 import { rollHomeToDate, saoPauloDate } from './offline-overlay';
 
-const KEYS = ['promotor-home', 'promotor-route', 'promotor-agenda', 'promotor-facial-config', 'promotor-punch-on-checkin', 'promotor-face-enrollment', 'stock-count-route'];
+const KEYS = ['promotor-home', 'promotor-route', 'promotor-agenda', 'promotor-facial-config', 'promotor-punch-on-checkin', 'promotor-face-enrollment', 'stock-count-route', 'promotor-damages'];
 const MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 
 interface Snapshot { id: string; employeeId: string | null; savedAt: number; state: any }

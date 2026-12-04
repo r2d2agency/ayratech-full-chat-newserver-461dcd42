@@ -6015,6 +6015,13 @@ router.post('/promotor/routes/:routeId/categories/:catId/extra-point', promotorA
   try {
     const { routeId, catId } = req.params;
     const { product_ids } = req.body; // array of product IDs to duplicate as extra point
+    // Offline o app cria os itens com ids próprios (executions: [{ id, product_id }]).
+    // Reenviar a mesma chamada não duplica nada.
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const clientIds = new Map();
+    for (const item of Array.isArray(req.body?.executions) ? req.body.executions : []) {
+      if (item?.product_id && UUID_RE.test(String(item.id || ''))) clientIds.set(String(item.product_id), String(item.id));
+    }
 
     if (!product_ids || !Array.isArray(product_ids) || product_ids.length === 0) {
       return res.status(400).json({ error: 'Selecione ao menos um produto para o ponto extra' });
@@ -6040,11 +6047,19 @@ router.post('/promotor/routes/:routeId/categories/:catId/extra-point', promotorA
         );
         const routeBrandId = src.rows[0]?.route_brand_id || null;
 
-        const result = await query(
-          `INSERT INTO route_product_executions (route_id, product_id, category_id, route_brand_id, exposure_point, status)
-           VALUES ($1, $2, $3, $4, 'extra', 'pending') RETURNING *`,
-          [routeId, productId, catId, routeBrandId]
-        );
+        const clientId = clientIds.get(String(productId));
+        const result = clientId
+          ? await query(
+            `INSERT INTO route_product_executions (id, route_id, product_id, category_id, route_brand_id, exposure_point, status)
+             VALUES ($5, $1, $2, $3, $4, 'extra', 'pending')
+             ON CONFLICT DO NOTHING RETURNING *`,
+            [routeId, productId, catId, routeBrandId, clientId]
+          )
+          : await query(
+            `INSERT INTO route_product_executions (route_id, product_id, category_id, route_brand_id, exposure_point, status)
+             VALUES ($1, $2, $3, $4, 'extra', 'pending') RETURNING *`,
+            [routeId, productId, catId, routeBrandId]
+          );
         if (result.rows[0]) created.push(result.rows[0]);
       } catch (e) {
         // If duplicate, skip

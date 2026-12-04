@@ -501,6 +501,14 @@ function ExtraPointPhotoGate({ catId, routeBrandId, categoryName, routeId, pdvNa
 }
 
 // ===== Category After Photo Gate (required to close/complete category) =====
+function newClientId(): string {
+  if (typeof crypto !== 'undefined' && typeof (crypto as any).randomUUID === 'function') return (crypto as any).randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
 function offlineAccountKey(): string | null {
   const userId = localStorage.getItem('user_id') || localStorage.getItem('promotor_employee_id') || localStorage.getItem('employee_id');
   const organizationId = localStorage.getItem('organization_id') || localStorage.getItem('org_id') || '';
@@ -1293,7 +1301,10 @@ export default function PromotorRota() {
   // Offline a marcação vai para a fila; antes ficava só na memória e sumia
   // quando o iOS encerrava o app.
   const saveExecution = ({ id: execId, ...body }: any) => {
-    if (isOnline) {
+    // Item de ponto extra criado no aparelho: o servidor ainda não o conhece,
+    // então a atualização segue a fila, depois da criação.
+    const localExtra = (route?.executions || []).some((e: any) => e.id === execId && e._pending_extra);
+    if (isOnline && !localExtra) {
       updateExec.mutate({ id: execId, ...body }, { onError: (err: any) => toast.error(err.message) });
       return;
     }
@@ -3102,6 +3113,9 @@ export default function PromotorRota() {
                   status: 'completed', checked: true,
                 };
 
+                // Sem internet, ou item de ponto extra ainda não enviado: vai pela fila.
+                const useQueue = !isOnline || !!selectedExec._pending_extra;
+
                 // Save validity inline when checklist requires it
                 const saveValidityIfNeeded = async () => {
                   if (!requireValidityCheck || !expiryDate) return;
@@ -3113,7 +3127,7 @@ export default function PromotorRota() {
                     qty_stock: valStock,
                     replace: true,
                   };
-                  if (!isOnline) {
+                  if (useQueue) {
                     queueApiCall({
                       url: `/api/merch/promotor/executions/${selectedExec.id}/validity`,
                       method: 'POST',
@@ -3128,13 +3142,20 @@ export default function PromotorRota() {
                   }
                 };
 
-                if (!isOnline) {
+                if (useQueue) {
                   queueApiCall({
                     url: `/api/merch/promotor/executions/${selectedExec.id}`,
                     method: 'PUT',
                     body: { qty_store: qtyStore, qty_stock: qtyStock, observation, status: 'completed', checked: true },
                     headers: { 'Authorization': `Bearer ${localStorage.getItem('promotor_token') || localStorage.getItem('auth_token')}` }
                   });
+                  // Mostra o produto concluído já, sem esperar a internet.
+                  qc.setQueryData(['promotor-route', id], (old: any) => old ? {
+                    ...old,
+                    executions: (old.executions || []).map((e: any) => e.id === selectedExec.id
+                      ? { ...e, qty_store: qtyStore, qty_stock: qtyStock, observation, status: 'completed', checked: true }
+                      : e),
+                  } : old);
                   saveValidityIfNeeded();
                   setSelectedExec(null);
                   return;
@@ -3263,6 +3284,23 @@ export default function PromotorRota() {
                   body.observation = actionForm.observation;
                   body.photo_url = actionForm.discard_photo_url;
                 }
+
+                if (activeAction === 'damage' || activeAction === 'discard') {
+                  body._display = {
+                    kind: activeAction,
+                    product_name: selectedExec.product_name,
+                    pdv_name: route?.pdv_name,
+                    brand_name: currentBrand?.brand_name || route?.brand_name,
+                  };
+                }
+                const flag = activeAction === 'rupture' ? 'has_rupture' : (activeAction === 'damage' || activeAction === 'discard') ? 'has_damage' : null;
+                if (flag) {
+                  qc.setQueryData(['promotor-route', id], (old: any) => old ? {
+                    ...old,
+                    executions: (old.executions || []).map((e: any) => e.id === execId ? { ...e, [flag]: true } : e),
+                  } : old);
+                }
+                toast.success(isOnline ? 'Registrado.' : 'Registrado no aparelho. Será enviado quando a internet voltar.');
 
                 queueApiCall({
                   url,
@@ -3439,18 +3477,45 @@ export default function PromotorRota() {
               <Button disabled={selectedExtraProducts.length === 0 || registerExtraPoint.isPending}
                 onClick={() => {
                   if (!showExtraPointDialog) return;
-                  registerExtraPoint.mutate({
-                    routeId: id!,
-                    catId: showExtraPointDialog.catId,
-                    product_ids: selectedExtraProducts,
-                  }, {
-                    onSuccess: (data: any) => {
-                      // Removed toast per user request
-                      setShowExtraPointDialog(null);
-                      setSelectedExtraProducts([]);
-                    },
-                    onError: (err: any) => toast.error(err.message),
+                  // Offline-first: os itens do ponto extra nascem no aparelho com
+                  // ids próprios e a chamada vai para a fila (o servidor usa os
+                  // mesmos ids). Assim funciona sem internet e o promotor já
+                  // executa os produtos.
+                  const naturals = groupedExecs[showExtraPointDialog.categoryName]?.execs || [];
+                  const localExecs = selectedExtraProducts.map((productId) => {
+                    const src: any = naturals.find((e: any) => e.product_id === productId) || {};
+                    return {
+                      ...src,
+                      id: newClientId(),
+                      product_id: productId,
+                      category_id: showExtraPointDialog.catId,
+                      exposure_point: 'extra',
+                      status: 'pending',
+                      _pending_extra: true,
+                      checked: false,
+                      qty_store: null,
+                      qty_stock: null,
+                      has_rupture: false,
+                      has_damage: false,
+                      completed_at: null,
+                    };
                   });
+                  void queueApiCall({
+                    url: `/api/merch/promotor/routes/${id}/categories/${showExtraPointDialog.catId}/extra-point`,
+                    method: 'POST',
+                    body: {
+                      product_ids: selectedExtraProducts,
+                      executions: localExecs.map((e) => ({ id: e.id, product_id: e.product_id })),
+                      _local_execs: localExecs,
+                    },
+                    headers: { 'Authorization': `Bearer ${localStorage.getItem('promotor_token') || localStorage.getItem('auth_token')}` },
+                  });
+                  qc.setQueryData(['promotor-route', id], (old: any) => old ? {
+                    ...old,
+                    executions: [...(old.executions || []), ...localExecs],
+                  } : old);
+                  setShowExtraPointDialog(null);
+                  setSelectedExtraProducts([]);
                 }}>
                 <Plus className="h-4 w-4 mr-1" />
                 {registerExtraPoint.isPending ? 'Registrando...' : `Registrar ${selectedExtraProducts.length} produto(s)`}

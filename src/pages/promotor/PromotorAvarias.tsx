@@ -1,4 +1,5 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
+import { db } from "@/lib/offline-db";
 import { PromotorLayout } from "./PromotorLayout";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -69,6 +70,32 @@ export default function PromotorAvarias() {
     });
   };
 
+  // Avarias/descartes registrados sem internet: ficam na fila até enviar.
+  const [queued, setQueued] = useState<any[]>([]);
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      const calls = await db.pending_api_calls.toArray().catch(() => [] as any[]);
+      const items = calls
+        .filter((c: any) => /\/promotor\/executions\/[^/]+\/(damage|discard)$/.test(String(c.url || '')))
+        .map((c: any) => ({
+          id: `queued-${c.id}`,
+          kind: c.body?._display?.kind || (String(c.url).endsWith('/discard') ? 'discard' : 'damage'),
+          product_name: c.body?._display?.product_name || 'Produto',
+          pdv_name: c.body?._display?.pdv_name || '',
+          brand_name: c.body?._display?.brand_name || '',
+          qty_store: c.body?.qty_store || 0,
+          qty_stock: c.body?.qty_stock || 0,
+          reason: c.body?.reason || '',
+          failed: c.status === 'failed',
+        }));
+      if (alive) setQueued(items);
+    };
+    void load();
+    const timer = setInterval(load, 5000);
+    return () => { alive = false; clearInterval(timer); };
+  }, []);
+
   const grouped = useMemo(() => {
     const groups: Record<string, any[]> = { registered: [], awaiting: [], review: [], other: [] };
     damages.forEach((d: any) => {
@@ -119,6 +146,26 @@ export default function PromotorAvarias() {
           )}
         </div>
         <p className="text-xs text-muted-foreground">Avarias (produto danificado) e Descartes (vencido/estufado) entram aqui. Agrupe por PDV+Marca e solicite a nota.</p>
+
+        {queued.length > 0 && (
+          <div>
+            <h3 className="text-xs font-semibold text-blue-700 dark:text-blue-400 mb-2">Aguardando envio ({queued.length})</h3>
+            {queued.map((d: any) => (
+              <Card key={d.id} className="mb-2 border-dashed">
+                <CardContent className="p-3">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-semibold text-sm truncate">{d.product_name}</span>
+                    <KindBadge kind={d.kind} />
+                    <Badge variant="outline" className="text-[10px]">{d.failed ? 'Erro ao enviar' : 'No aparelho'}</Badge>
+                  </div>
+                  {(d.pdv_name || d.brand_name) && <div className="text-xs text-muted-foreground">{[d.pdv_name, d.brand_name].filter(Boolean).join(' • ')}</div>}
+                  <div className="text-xs mt-0.5">Loja: {d.qty_store} | Estoque: {d.qty_stock} | <strong>Total: {(Number(d.qty_store)||0)+(Number(d.qty_stock)||0)}</strong></div>
+                  {d.reason && <div className="text-xs text-muted-foreground mt-0.5">{d.reason}</div>}
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        )}
 
         {/* Registered (selectable) */}
         {grouped.registered.length > 0 && (

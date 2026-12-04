@@ -2,11 +2,30 @@ import type { QueryClient } from '@tanstack/react-query';
 import { api } from './api';
 import { applyActionsToRoute, saoPauloDate } from './offline-overlay';
 import { getPendingActions } from './offline-actions';
+import { db } from './offline-db';
+
+/** Itens de ponto extra criados no aparelho e ainda não enviados. */
+export async function queuedExtraExecutions(routeId: string): Promise<any[]> {
+  const calls = await db.pending_api_calls.toArray().catch(() => [] as any[]);
+  const out: any[] = [];
+  for (const call of calls) {
+    if (!String(call.url || '').includes(`/promotor/routes/${routeId}/categories/`) || !String(call.url).endsWith('/extra-point')) continue;
+    for (const exec of call.body?._local_execs || []) if (exec?.id) out.push(exec);
+  }
+  return out;
+}
+
+export function mergeExtraExecutions(route: any, extras: any[]): any {
+  if (!route || !extras.length) return route;
+  const have = new Set((route.executions || []).map((e: any) => String(e.id)));
+  const missing = extras.filter((e) => !have.has(String(e.id)));
+  return missing.length ? { ...route, executions: [...(route.executions || []), ...missing] } : route;
+}
 
 /** Detalhe da rota já com o que foi feito no aparelho e ainda está na fila. */
 export async function fetchPromotorRoute(id: string) {
   const route = await api<any>(`/api/merch/promotor/routes/${id}`);
-  return applyActionsToRoute(route, await getPendingActions());
+  return mergeExtraExecutions(applyActionsToRoute(route, await getPendingActions()), await queuedExtraExecutions(id));
 }
 
 /** Baixa as rotas de hoje e de amanhã (agenda, checklists e contagens). */
@@ -20,6 +39,11 @@ export async function preloadPromotorRoutes(
     queryFn: async () => { const r = await api<any>('/api/merch/punch-on-checkin-config'); return r?.config || r; },
     staleTime: 30 * 60 * 1000,
   });
+  await client.prefetchQuery({
+    queryKey: ['promotor-damages', undefined],
+    queryFn: () => api<any[]>('/api/merch/promotor/damages'),
+    staleTime: 0,
+  }).catch(() => {});
   const today = saoPauloDate();
   const tomorrow = saoPauloDate(Date.now() + 24 * 60 * 60 * 1000);
   const agenda = await api<any[]>(`/api/merch/promotor/agenda?date_from=${today}&date_to=${tomorrow}`).catch(() => null);
