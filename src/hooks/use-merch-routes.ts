@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 
 // ===== ADMIN HOOKS (Fase 4 - Rotas & Execução) =====
@@ -384,6 +384,52 @@ export function usePhotoBook(filters?: { brand_id?: string; pdv_id?: string; dat
       };
     },
   });
+}
+
+type PhotoBookFilters = { brand_id?: string; pdv_id?: string; date_from?: string; date_to?: string; promoter_id?: string; category_id?: string; photo_type?: string; supervisor_id?: string; rede_id?: string; city?: string; sort?: 'date-pdv' | 'pdv-date' };
+
+function photoBookParams(filters?: PhotoBookFilters) {
+  const params = new URLSearchParams();
+  Object.entries(filters || {}).forEach(([k, v]) => { if (v) params.set(k, String(v)); });
+  return params;
+}
+
+async function fetchPhotoBookPage(filters: PhotoBookFilters | undefined, page: number, pageSize: number) {
+  const params = photoBookParams(filters);
+  params.set('page', String(page));
+  params.set('pageSize', String(pageSize));
+  const response = await api<any>(`/api/merch/photo-book?${params.toString()}`);
+  const photos = Array.isArray(response) ? response : (Array.isArray(response?.photos) ? response.photos : []);
+  const total = Number(response?.total ?? photos.length) || 0;
+  const size = Number(response?.pageSize || pageSize) || pageSize;
+  const totalPages = Array.isArray(response) ? 1 : (Number(response?.totalPages || Math.ceil(total / size)) || 1);
+  return { photos, total, page: Number(response?.page || page) || page, totalPages };
+}
+
+// Book de fotos com carregamento conforme a rolagem (sem paginação na tela).
+export function usePhotoBookInfinite(filters?: PhotoBookFilters, pageSize = 100) {
+  const qs = photoBookParams(filters).toString();
+  return useInfiniteQuery({
+    queryKey: ['photo-book', 'infinite', qs, pageSize],
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) => fetchPhotoBookPage(filters, pageParam as number, pageSize),
+    getNextPageParam: (last) => (last.page < last.totalPages ? last.page + 1 : undefined),
+  });
+}
+
+// Todas as fotos do filtro (para "selecionar todas"), em lotes de 200.
+export async function fetchAllPhotoBook(filters?: PhotoBookFilters, onProgress?: (loaded: number, total: number) => void) {
+  const all: any[] = [];
+  let page = 1;
+  let totalPages = 1;
+  do {
+    const r = await fetchPhotoBookPage(filters, page, 200);
+    all.push(...r.photos);
+    totalPages = r.totalPages;
+    onProgress?.(all.length, r.total);
+    page += 1;
+  } while (page <= totalPages);
+  return all;
 }
 
 export function useRotatePhoto() {

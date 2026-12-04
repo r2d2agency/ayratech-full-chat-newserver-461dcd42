@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import { MainLayout } from "@/components/layout/MainLayout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -8,7 +8,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
-import { usePhotoBook, useRotatePhoto, useDeletePhotos } from "@/hooks/use-merch-routes";
+import { usePhotoBookInfinite, fetchAllPhotoBook, useRotatePhoto, useDeletePhotos } from "@/hooks/use-merch-routes";
 import { useAuth } from "@/contexts/AuthContext";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { useBrands, useCategories } from "@/hooks/use-merchandising";
@@ -17,7 +17,7 @@ import { useEmployees } from "@/hooks/use-rh";
 import { useRedes } from "@/hooks/use-price-research";
 import { resolveMediaUrl } from "@/lib/media";
 import { format, startOfMonth, endOfMonth } from "date-fns";
-import { Camera, Image, Eye, Calendar, MapPin, Tag, User, ZoomIn, FileText, CheckSquare, RotateCw, RotateCcw, ChevronDown, ChevronLeft, ChevronRight, X, Download, Trash2 } from "lucide-react";
+import { Camera, Image, Eye, Calendar, MapPin, Tag, User, ZoomIn, FileText, CheckSquare, RotateCw, RotateCcw, ChevronDown, Loader2, X, Download, Trash2 } from "lucide-react";
 import { BookEditorDialog } from "@/components/merch/BookEditorDialog";
 import { exportPhotosAsJpg } from "@/lib/photo-export";
 import { PhotoLightbox } from "@/components/merch/PhotoLightbox";
@@ -101,8 +101,11 @@ export default function MerchBookFotos() {
   const [viewPhoto, setViewPhoto] = useState<any>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bookEditorOpen, setBookEditorOpen] = useState(false);
-  const [page, setPage] = useState(1);
-  const pageSize = 50;
+  // Fotos já vistas (carregadas na rolagem ou no "selecionar todas"), para que a
+  // seleção valha também para fotos que ainda não estão na tela.
+  const photoCache = useRef<Map<string, any>>(new Map());
+  const [selectingAll, setSelectingAll] = useState<string | null>(null);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const rotateMut = useRotatePhoto();
   const deleteMut = useDeletePhotos();
   const { user } = useAuth();
@@ -142,7 +145,7 @@ export default function MerchBookFotos() {
     return Array.from(set).sort();
   }, [pdvs]);
 
-  const { data: photoBook, isLoading, isFetching } = usePhotoBook({
+  const photoFilters = {
     brand_id: brandFilter || undefined,
     pdv_id: pdvFilter.length ? pdvFilter.join(',') : undefined,
     promoter_id: promoterFilter.length ? promoterFilter.join(',') : undefined,
@@ -152,17 +155,31 @@ export default function MerchBookFotos() {
     rede_id: redeFilter.length ? redeFilter.join(',') : undefined,
     city: cityFilter.length ? cityFilter.join(',') : undefined,
     date_from: dateFrom, date_to: dateTo,
-    page, pageSize,
-  });
-  const photos = photoBook?.photos || [];
-  const totalPhotos = photoBook?.total ?? 0;
-  const totalPages = photoBook?.totalPages ?? 1;
+  };
+  const {
+    data: photoBook, isLoading, isFetching, fetchNextPage, hasNextPage, isFetchingNextPage,
+  } = usePhotoBookInfinite(photoFilters);
+  const photos = useMemo(() => {
+    const seen = new Set<string>();
+    const out: any[] = [];
+    (photoBook?.pages || []).forEach((pg: any) => (pg.photos || []).forEach((p: any) => {
+      if (p?.id && !seen.has(p.id)) { seen.add(p.id); out.push(p); }
+    }));
+    return out;
+  }, [photoBook]);
+  const totalPhotos = photoBook?.pages?.[0]?.total ?? 0;
+  useEffect(() => { photos.forEach((p: any) => photoCache.current.set(p.id, p)); }, [photos]);
 
-  // Qualquer filtro alterado volta para a primeira página.
-  useEffect(() => { setPage(1); }, [
-    brandFilter, pdvFilter, promoterFilter, categoryFilter, supervisorFilter,
-    photoTypeFilter, redeFilter, cityFilter, dateFrom, dateTo,
-  ]);
+  // Carrega o próximo lote quando o fim da lista aparece na tela.
+  useEffect(() => {
+    const el = loadMoreRef.current;
+    if (!el || !hasNextPage) return;
+    const obs = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting) && hasNextPage && !isFetchingNextPage) fetchNextPage();
+    }, { rootMargin: '800px 0px' });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage, photos.length]);
 
   const toggleIn = (setter: React.Dispatch<React.SetStateAction<string[]>>) => (id: string) => {
     setter(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
@@ -223,13 +240,30 @@ export default function MerchBookFotos() {
     });
   };
 
-  const toggleSelectAll = () => {
-    if (selectedIds.size === photos.length) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set((photos as any[]).map((p: any) => p.id)));
+  // Seleciona TODAS as fotos do filtro (não só as carregadas na tela).
+  // A seleção soma: fotos marcadas em outros filtros continuam marcadas.
+  const selectAllInFilter = async () => {
+    if (selectingAll) return;
+    setSelectingAll('0');
+    try {
+      const all = hasNextPage
+        ? await fetchAllPhotoBook(photoFilters, (loaded, total) => setSelectingAll(`${loaded}/${total}`))
+        : photos;
+      all.forEach((p: any) => photoCache.current.set(p.id, p));
+      setSelectedIds(prev => {
+        const next = new Set(prev);
+        all.forEach((p: any) => next.add(p.id));
+        return next;
+      });
+      toast.success(`${all.length.toLocaleString('pt-BR')} fotos selecionadas`);
+    } catch (e: any) {
+      toast.error(e?.message || 'Não foi possível carregar todas as fotos');
+    } finally {
+      setSelectingAll(null);
     }
   };
+  const loadedAllSelected = photos.length > 0 && photos.every((p: any) => selectedIds.has(p.id));
+  const allInFilterSelected = loadedAllSelected && !hasNextPage;
 
   // Select all photos from a specific brand within a specific PDV
   const selectAllBrandPdv = (brandName: string, pdvName: string) => {
@@ -246,10 +280,13 @@ export default function MerchBookFotos() {
     });
   };
 
-  const selectedPhotos = useMemo(() => 
-    (photos as any[]).filter((p: any) => selectedIds.has(p.id)),
-    [photos, selectedIds]
-  );
+  const selectedPhotos = useMemo(() => {
+    const out: any[] = [];
+    selectedIds.forEach((id) => { const p = photoCache.current.get(id); if (p) out.push(p); });
+    return out;
+    // photos: o cache cresce conforme a rolagem
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [photos, selectedIds]);
 
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
@@ -384,13 +421,22 @@ export default function MerchBookFotos() {
         {/* Selection bar */}
         {photos.length > 0 && (
           <div className="flex items-center gap-3 flex-wrap">
-            <Button variant="outline" size="sm" onClick={toggleSelectAll}>
-              <CheckSquare className="h-4 w-4 mr-1" />
-              {selectedIds.size === photos.length ? 'Desmarcar tudo' : 'Selecionar tudo'}
-            </Button>
+            {!allInFilterSelected && (
+              <Button variant="outline" size="sm" onClick={selectAllInFilter} disabled={!!selectingAll}>
+                {selectingAll ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <CheckSquare className="h-4 w-4 mr-1" />}
+                {selectingAll
+                  ? `Carregando ${selectingAll === '0' ? '' : selectingAll}...`
+                  : `Selecionar todas (${totalPhotos.toLocaleString('pt-BR')})`}
+              </Button>
+            )}
+            {selectedIds.size > 0 && (
+              <Button variant="ghost" size="sm" onClick={() => setSelectedIds(new Set())}>
+                <X className="h-4 w-4 mr-1" /> Limpar seleção
+              </Button>
+            )}
             {selectedIds.size > 0 && (
               <>
-                <Badge variant="default" className="text-sm">{selectedIds.size} selecionadas</Badge>
+                <Badge variant="default" className="text-sm">{selectedIds.size.toLocaleString('pt-BR')} selecionadas</Badge>
                 <Button size="sm" onClick={() => setBookEditorOpen(true)}>
                   <FileText className="h-4 w-4 mr-1" /> Criar Book (PDF)
                 </Button>
@@ -551,21 +597,19 @@ export default function MerchBookFotos() {
           </CardContent></Card>
         )}
 
-        {/* Paginação: o backend envia 50 fotos por vez */}
+        {/* Carregamento conforme a rolagem: o backend envia 100 fotos por vez */}
         {totalPhotos > 0 && (
-          <div className="flex items-center justify-between gap-3 flex-wrap rounded-lg border bg-card px-4 py-3">
+          <div ref={loadMoreRef} className="flex items-center justify-between gap-3 flex-wrap rounded-lg border bg-card px-4 py-3">
             <span className="text-sm text-muted-foreground">
-              Página {page} de {totalPages} • {totalPhotos.toLocaleString('pt-BR')} fotos no total
-              {isFetching && !isLoading ? ' • carregando...' : ''}
+              {photos.length.toLocaleString('pt-BR')} de {totalPhotos.toLocaleString('pt-BR')} fotos carregadas
+              {isFetchingNextPage || (isFetching && !isLoading) ? ' • carregando...' : ''}
             </span>
-            <div className="flex items-center gap-2">
-              <Button variant="outline" size="sm" disabled={page <= 1 || isFetching} onClick={() => setPage(p => Math.max(1, p - 1))}>
-                <ChevronLeft className="h-4 w-4 mr-1" /> Anterior
+            {hasNextPage && (
+              <Button variant="outline" size="sm" disabled={isFetchingNextPage} onClick={() => fetchNextPage()}>
+                {isFetchingNextPage ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : null}
+                Carregar mais
               </Button>
-              <Button variant="outline" size="sm" disabled={page >= totalPages || isFetching} onClick={() => setPage(p => Math.min(totalPages, p + 1))}>
-                Próxima <ChevronRight className="h-4 w-4 ml-1" />
-              </Button>
-            </div>
+            )}
           </div>
         )}
       </div>
