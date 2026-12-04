@@ -12,19 +12,20 @@ import { useBrands } from "@/hooks/use-merchandising";
 import { usePDVs } from "@/hooks/use-promotor";
 import { format, startOfMonth, endOfMonth, startOfWeek, endOfWeek, addMonths, subMonths, addWeeks, subWeeks, addDays, subDays, eachDayOfInterval, isSameDay, isSameMonth } from "date-fns";
 import { ptBR } from "date-fns/locale";
+import { routeDisplayStatus } from "@/lib/route-status";
 
 const STATUS_COLORS: Record<string, string> = {
   scheduled: 'bg-blue-500/20 text-blue-700 dark:text-blue-300',
   confirmed: 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300',
   in_progress: 'bg-orange-500/20 text-orange-700 dark:text-orange-300',
   completed: 'bg-green-500/20 text-green-700 dark:text-green-300',
-  not_done: 'bg-red-500/20 text-red-700 dark:text-red-300',
+  auto_closed: 'bg-amber-400/30 text-amber-800 dark:text-amber-300', not_done: 'bg-red-500/20 text-red-700 dark:text-red-300',
   cancelled: 'bg-muted text-muted-foreground',
 };
 
 const STATUS_LABELS: Record<string, string> = {
   scheduled: 'Agendada', confirmed: 'Confirmada', in_progress: 'Em Andamento',
-  completed: 'Concluída', not_done: 'Não Realizada', cancelled: 'Cancelada',
+  completed: 'Concluída', auto_closed: 'Finalizada pelo sistema', not_done: 'Não Realizada', cancelled: 'Cancelada',
 };
 
 export default function MerchEquipe() {
@@ -319,8 +320,8 @@ function PromoterAgendaDialog({ promoter, open, onClose, brands, pdvs }: any) {
                             </div>
                           </div>
                         </div>
-                        <Badge className={`text-[10px] ${STATUS_COLORS[r.status] || 'bg-muted'}`}>
-                          {STATUS_LABELS[r.status] || r.status}
+                        <Badge className={`text-[10px] ${STATUS_COLORS[routeDisplayStatus(r)] || 'bg-muted'}`}>
+                          {STATUS_LABELS[routeDisplayStatus(r)] || r.status}
                         </Badge>
                       </div>
                     ))}
@@ -340,7 +341,7 @@ function PromoterAgendaDialog({ promoter, open, onClose, brands, pdvs }: any) {
                   </div>
                   <div className="space-y-0.5">
                     {dayRoutes.slice(0, 2).map((r: any) => (
-                      <div key={r.id} className={`text-[9px] px-1 py-0.5 rounded truncate ${STATUS_COLORS[r.status] || 'bg-muted'}`}>
+                      <div key={r.id} className={`text-[9px] px-1 py-0.5 rounded truncate ${STATUS_COLORS[routeDisplayStatus(r)] || 'bg-muted'}`}>
                         {r.scheduled_time?.slice(0, 5)} {r.pdv_name}
                       </div>
                     ))}

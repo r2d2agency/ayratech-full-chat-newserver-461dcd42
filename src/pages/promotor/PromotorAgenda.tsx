@@ -8,16 +8,17 @@ import { Calendar, MapPin, Clock, ChevronLeft, ChevronRight, Navigation, Boxes }
 import { format, startOfWeek, endOfWeek, startOfMonth, endOfMonth, addDays, addWeeks, addMonths, subDays, subWeeks, subMonths, eachDayOfInterval, isSameDay, isToday as isTodayFn } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { useNavigate } from "react-router-dom";
+import { routeDisplayStatus } from "@/lib/route-status";
 
 const STATUS_COLORS: Record<string, string> = {
   scheduled: 'bg-blue-500/20 text-blue-700', confirmed: 'bg-cyan-500/20 text-cyan-700',
   in_progress: 'bg-orange-500/20 text-orange-700', completed: 'bg-green-500/20 text-green-700',
-  not_done: 'bg-red-500/20 text-red-700', cancelled: 'bg-muted text-muted-foreground',
+  auto_closed: 'bg-amber-400/30 text-amber-800 dark:text-amber-300', not_done: 'bg-red-500/20 text-red-700', cancelled: 'bg-muted text-muted-foreground',
 };
 
 const STATUS_LABELS: Record<string, string> = {
   scheduled: 'Agendada', confirmed: 'Confirmada', in_progress: 'Em Andamento',
-  completed: 'Concluída', not_done: 'Não Realizada', cancelled: 'Cancelada',
+  completed: 'Concluída', auto_closed: 'Finalizada pelo sistema', not_done: 'Não Realizada', cancelled: 'Cancelada',
 };
 
 export default function PromotorAgenda() {
@@ -107,7 +108,7 @@ export default function PromotorAgenda() {
                         <div className="font-semibold">{r.pdv_name}</div>
                         <div className="text-xs text-muted-foreground">{r.brand_name}</div>
                       </div>
-                      <Badge className={STATUS_COLORS[r.status] || 'bg-muted'}>{STATUS_LABELS[r.status] || r.status}</Badge>
+                      <Badge className={STATUS_COLORS[routeDisplayStatus(r)] || 'bg-muted'}>{STATUS_LABELS[routeDisplayStatus(r)] || r.status}</Badge>
                     </div>
                     {r.has_stock_count && (() => {
                       const s = r.stock_count_status || 'pending';
@@ -165,7 +166,7 @@ export default function PromotorAgenda() {
                     {dayRoutes.length > 0 && <Badge variant="secondary" className="text-[10px]">{dayRoutes.length} rota(s)</Badge>}
                   </div>
                   {dayRoutes.map((r: any) => (
-                    <div key={r.id} className={`text-xs p-1.5 rounded mt-1 flex items-center gap-1 ${STATUS_COLORS[r.status] || 'bg-muted'}`}
+                    <div key={r.id} className={`text-xs p-1.5 rounded mt-1 flex items-center gap-1 ${STATUS_COLORS[routeDisplayStatus(r)] || 'bg-muted'}`}
                       onClick={() => { if (canOpenRoute(r)) navigate(`/promotor/rota/${r.id}`); }}>
                       <span className="flex-1">{r.scheduled_time?.slice(0, 5)} • {r.pdv_name} • {r.brand_name}</span>
                       {r.has_stock_count && <Boxes className="h-3 w-3 text-amber-600" />}

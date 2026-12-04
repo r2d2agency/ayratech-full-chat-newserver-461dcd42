@@ -25,6 +25,7 @@ import { useEmployees } from "@/hooks/use-rh";
 import { toast } from "sonner";
 import { format, startOfMonth, endOfMonth, startOfWeek, endOfWeek, addMonths, subMonths, addWeeks, subWeeks, addDays, subDays, eachDayOfInterval, isSameDay, isSameMonth, parseISO } from "date-fns";
 import { ptBR } from "date-fns/locale";
+import { routeDisplayStatus } from "@/lib/route-status";
 
 const STATUS_COLORS: Record<string, string> = {
   scheduled: 'bg-blue-500/20 text-blue-700 dark:text-blue-300',
@@ -32,14 +33,14 @@ const STATUS_COLORS: Record<string, string> = {
   changed: 'bg-yellow-500/20 text-yellow-700 dark:text-yellow-300',
   in_progress: 'bg-orange-500/20 text-orange-700 dark:text-orange-300',
   completed: 'bg-green-500/20 text-green-700 dark:text-green-300',
-  not_done: 'bg-red-500/20 text-red-700 dark:text-red-300',
+  auto_closed: 'bg-amber-400/30 text-amber-800 dark:text-amber-300', not_done: 'bg-red-500/20 text-red-700 dark:text-red-300',
   pending_justification: 'bg-purple-500/20 text-purple-700 dark:text-purple-300',
   cancelled: 'bg-muted text-muted-foreground',
 };
 
 const STATUS_LABELS: Record<string, string> = {
   scheduled: 'Agendada', confirmed: 'Confirmada', changed: 'Alterada',
-  in_progress: 'Em Andamento', completed: 'Concluída', not_done: 'Não Realizada',
+  in_progress: 'Em Andamento', completed: 'Concluída', auto_closed: 'Finalizada pelo sistema', not_done: 'Não Realizada',
   pending_justification: 'Pendente Justificativa', cancelled: 'Cancelada',
 };
 
@@ -636,7 +637,7 @@ export default function MerchRotas() {
                                     <AlertTriangle className="h-4 w-4 text-red-600" />
                                   </span>
                                 )}
-                                <Badge className={STATUS_COLORS[r.status] || 'bg-muted'}>{STATUS_LABELS[r.status] || r.status}</Badge>
+                                <Badge className={STATUS_COLORS[routeDisplayStatus(r)] || 'bg-muted'}>{STATUS_LABELS[routeDisplayStatus(r)] || r.status}</Badge>
                               </div>
                             </div>
                           </CardContent>
@@ -664,7 +665,7 @@ export default function MerchRotas() {
                     </div>
                     <div className="space-y-0.5">
                       {dayRoutes.slice(0, 3).map((r: any) => (
-                        <div key={r.id} className={`text-[10px] px-1 py-0.5 rounded truncate flex items-center gap-1 ${STATUS_COLORS[r.status] || 'bg-muted'}`}
+                        <div key={r.id} className={`text-[10px] px-1 py-0.5 rounded truncate flex items-center gap-1 ${STATUS_COLORS[routeDisplayStatus(r)] || 'bg-muted'}`}
                           onClick={(e) => { e.stopPropagation(); setViewRoute(r); }}>
                           <span className="flex-1 truncate">{r.scheduled_time?.slice(0, 5)} {r.pdv_name}</span>
                           {r.has_stock_count && <Boxes className="h-2.5 w-2.5 text-amber-600 shrink-0" />}
@@ -692,8 +693,8 @@ export default function MerchRotas() {
               <div className="space-y-4">
                 {/* Status badge */}
                 <div className="flex items-center justify-between">
-                  <Badge className={`${STATUS_COLORS[viewRoute.status] || 'bg-muted'}`}>
-                    {STATUS_LABELS[viewRoute.status] || viewRoute.status}
+                  <Badge className={`${STATUS_COLORS[routeDisplayStatus(viewRoute)] || 'bg-muted'}`}>
+                    {STATUS_LABELS[routeDisplayStatus(viewRoute)] || viewRoute.status}
                   </Badge>
                   {viewRoute.visit_date && (
                     <span className="text-xs text-muted-foreground">

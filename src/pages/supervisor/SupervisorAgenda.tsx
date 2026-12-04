@@ -13,10 +13,11 @@ import { useSupervisorTeam } from '@/hooks/use-promotor';
 import { toast } from 'sonner';
 import { format, startOfMonth, endOfMonth, startOfWeek, endOfWeek, addMonths, subMonths, eachDayOfInterval, isSameDay, isSameMonth, parseISO } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
+import { routeDisplayStatus } from "@/lib/route-status";
 
 const STATUS_COLORS: Record<string, string> = {
   scheduled: 'bg-blue-500', confirmed: 'bg-cyan-500', in_progress: 'bg-orange-500',
-  completed: 'bg-green-500', not_done: 'bg-red-500', cancelled: 'bg-gray-400',
+  completed: 'bg-green-500', auto_closed: 'bg-amber-400', not_done: 'bg-red-500', cancelled: 'bg-gray-400',
 };
 
 const STATUS_BADGE_COLORS: Record<string, string> = {
@@ -24,7 +25,7 @@ const STATUS_BADGE_COLORS: Record<string, string> = {
   in_progress: 'bg-orange-500/10 text-orange-700 dark:text-orange-400',
   completed: 'bg-green-500/10 text-green-700 dark:text-green-400',
   confirmed: 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-400',
-  not_done: 'bg-red-500/10 text-red-700 dark:text-red-400',
+  auto_closed: 'bg-amber-400/30 text-amber-800 dark:text-amber-300', not_done: 'bg-red-500/10 text-red-700 dark:text-red-400',
   cancelled: 'bg-gray-400/10 text-gray-600 dark:text-gray-400',
 };
 
@@ -33,7 +34,7 @@ const STATUS_LABELS: Record<string, string> = {
   in_progress: 'Em execução',
   completed: 'Concluída',
   confirmed: 'Confirmada',
-  not_done: 'Não realizada',
+  auto_closed: 'Finalizada pelo sistema', not_done: 'Não realizada',
   cancelled: 'Cancelada',
 };
 
@@ -144,7 +145,7 @@ export default function SupervisorAgenda() {
                 <span>{format(d, 'd')}</span>
                 <div className="flex gap-0.5 mt-0.5">
                   {rs.slice(0, 3).map((r: any) => (
-                    <span key={r.id} className={`w-1.5 h-1.5 rounded-full ${STATUS_COLORS[r.status] || 'bg-gray-400'}`} title={`${STATUS_LABELS[r.status] || r.status}${r.status === 'in_progress' && r.progress_pct != null ? ` — ${Math.round(r.progress_pct)}%` : ''}`} />
+                    <span key={r.id} className={`w-1.5 h-1.5 rounded-full ${STATUS_COLORS[routeDisplayStatus(r)] || 'bg-gray-400'}`} title={`${STATUS_LABELS[routeDisplayStatus(r)] || r.status}${r.status === 'in_progress' && r.progress_pct != null ? ` — ${Math.round(r.progress_pct)}%` : ''}`} />
                   ))}
                   {rs.some((r: any) => r.status === 'in_progress') && (
                     <span className="text-[9px] font-bold leading-none">
@@ -172,8 +173,8 @@ export default function SupervisorAgenda() {
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
                     <MapPin className="h-3 w-3" />{r.pdv_city}
                     <Clock className="h-3 w-3" />{r.brand_name}
-                    <span className={`text-[10px] px-2 py-0.5 rounded-full inline-flex ${STATUS_BADGE_COLORS[r.status] || 'bg-muted text-muted-foreground'}`}>
-                      {STATUS_LABELS[r.status] || r.status}
+                    <span className={`text-[10px] px-2 py-0.5 rounded-full inline-flex ${STATUS_BADGE_COLORS[routeDisplayStatus(r)] || 'bg-muted text-muted-foreground'}`}>
+                      {STATUS_LABELS[routeDisplayStatus(r)] || r.status}
                       {r.status === 'in_progress' && r.progress_pct != null ? ` • ${Math.round(r.progress_pct)}%` : ''}
                       {r.status === 'completed' ? ' • 100%' : ''}
                     </span>

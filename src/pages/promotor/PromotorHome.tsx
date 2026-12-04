@@ -38,6 +38,7 @@ import { evaluatePunchGate, usePunchCheckinConfig } from "@/lib/punch-gate";
 import { isTerminalCall } from "@/lib/offline-queue-rules";
 import { SyncStatusIndicator } from "@/components/promotor/SyncStatusIndicator";
 import { routeSlotKey, hasCheckinForSlot, hasCheckoutForSlot, visitSlotKey, hhmmToMinutes, evaluateCheckinWindow, currentSaoPauloMinutes } from "@/lib/route-slot";
+import { routeDisplayStatus } from "@/lib/route-status";
 
 
 const STATUS_COLORS: Record<string, string> = {
@@ -45,14 +46,14 @@ const STATUS_COLORS: Record<string, string> = {
   confirmed: 'bg-cyan-500/20 text-cyan-700',
   in_progress: 'bg-orange-500/20 text-orange-700',
   completed: 'bg-green-500/20 text-green-700',
-  not_done: 'bg-red-500/20 text-red-700',
+  auto_closed: 'bg-amber-400/30 text-amber-800 dark:text-amber-300', not_done: 'bg-red-500/20 text-red-700',
   cancelled: 'bg-muted text-muted-foreground',
   awaiting_checkout: 'bg-yellow-500/20 text-yellow-700',
 };
 
 const STATUS_LABELS: Record<string, string> = {
   scheduled: 'Agendada', confirmed: 'Confirmada', in_progress: 'Em Andamento',
-  completed: 'Concluída', not_done: 'Não Realizada', cancelled: 'Cancelada',
+  completed: 'Concluída', auto_closed: 'Finalizada pelo sistema', not_done: 'Não Realizada', cancelled: 'Cancelada',
   awaiting_checkout: 'Aguardando Checkout',
 };
 
@@ -106,7 +107,7 @@ function PendingJustificationsGate() {
             Justifique o motivo para poder iniciar novas rotas hoje.
           </p>
           {pending.map((r: any) => (
-            <Card key={r.id} className="border-red-500/30 bg-red-500/5">
+            <Card key={r.id} className={r.executed ? "border-amber-500/40 bg-amber-500/5" : "border-red-500/30 bg-red-500/5"}>
               <CardContent className="p-3 space-y-2">
                 <div className="flex items-center justify-between">
                   <div className="min-w-0">
@@ -117,8 +118,13 @@ function PendingJustificationsGate() {
                     {r.visit_date ? formatCalendarDate(r.visit_date, "dd/MM/yyyy") : ''}
                   </Badge>
                 </div>
+                {r.executed && (
+                  <p className="text-xs text-amber-700 dark:text-amber-300">
+                    Check-in feito, mas sem checkout. A loja ficará como realizada (finalizada pelo sistema).
+                  </p>
+                )}
                 <Textarea
-                  placeholder="Motivo da não execução..."
+                  placeholder={r.executed ? "Por que não fez o checkout?" : "Motivo da não execução..."}
                   value={reasons[r.id] || ''}
                   onChange={(e) => setReasons(prev => ({ ...prev, [r.id]: e.target.value }))}
                   rows={2}
@@ -131,7 +137,7 @@ function PendingJustificationsGate() {
                   disabled={submittingId === r.id}
                 >
                   {submittingId === r.id ? <Loader2 className="h-3 w-3 animate-spin mr-2" /> : null}
-                  Justificar e fechar
+                  {r.executed ? 'Justificar e finalizar' : 'Justificar e fechar'}
                 </Button>
               </CardContent>
             </Card>
@@ -1388,7 +1394,7 @@ export default function PromotorHome() {
                   // "Aguardando checkout" é por SLOT: a visita das 07:00 não
                   // encerra a das 13:00, mesmo no mesmo PDV.
                   const isAwaitingCheckout = r.status === 'completed' && !hasCheckoutForSlot(pdvVisits, r);
-                  const displayStatus = isAwaitingCheckout ? 'awaiting_checkout' : r.status;
+                  const displayStatus = isAwaitingCheckout ? 'awaiting_checkout' : routeDisplayStatus(r);
                   
                   return (
                     <Card key={r.id}

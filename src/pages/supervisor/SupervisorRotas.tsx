@@ -11,13 +11,14 @@ import { useSupervisorRoutes, useSupervisorUpdateRoute, useSupervisorAddSupport,
 import { useSupervisorTeam } from '@/hooks/use-promotor';
 import { useActivePDVs } from '@/hooks/use-promotor';
 import { toast } from 'sonner';
+import { routeDisplayStatus } from "@/lib/route-status";
 
 const STATUS_COLORS: Record<string, string> = {
   scheduled: 'bg-blue-500/10 text-blue-700 dark:text-blue-400',
   in_progress: 'bg-orange-500/10 text-orange-700 dark:text-orange-400',
   completed: 'bg-green-500/10 text-green-700 dark:text-green-400',
   confirmed: 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-400',
-  not_done: 'bg-red-500/10 text-red-700 dark:text-red-400',
+  auto_closed: 'bg-amber-400/30 text-amber-800 dark:text-amber-300', not_done: 'bg-red-500/10 text-red-700 dark:text-red-400',
   cancelled: 'bg-gray-400/10 text-gray-600 dark:text-gray-400',
 };
 
@@ -26,7 +27,7 @@ const STATUS_LABELS: Record<string, string> = {
   in_progress: 'Em execução',
   completed: 'Concluída',
   confirmed: 'Confirmada',
-  not_done: 'Não realizada',
+  auto_closed: 'Finalizada pelo sistema', not_done: 'Não realizada',
   cancelled: 'Cancelada',
 };
 
@@ -136,8 +137,8 @@ export default function SupervisorRotas() {
                   <User className="h-3 w-3" />{r.promoter_name}
                   <Clock className="h-3 w-3" />{String(r.visit_date).slice(0, 10)}
                 </div>
-                <span className={`text-[10px] px-2 py-0.5 rounded-full inline-flex ${STATUS_COLORS[r.status] || 'bg-muted text-muted-foreground'}`}>
-                  {STATUS_LABELS[r.status] || r.status}
+                <span className={`text-[10px] px-2 py-0.5 rounded-full inline-flex ${STATUS_COLORS[routeDisplayStatus(r)] || 'bg-muted text-muted-foreground'}`}>
+                  {STATUS_LABELS[routeDisplayStatus(r)] || r.status}
                   {r.status === 'in_progress' && r.progress_pct != null ? ` • ${Math.round(r.progress_pct)}%` : ''}
                   {r.status === 'completed' ? ' • 100%' : ''}
                 </span>

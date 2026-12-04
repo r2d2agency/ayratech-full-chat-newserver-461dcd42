@@ -4454,7 +4454,47 @@ async function ensureNotDoneColumns() {
     await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS not_done_at TIMESTAMPTZ`);
     await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS not_done_by UUID`);
     await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS has_alert BOOLEAN DEFAULT false`);
+    // Loja atendida (com check-in) sem checkout, fechada pelo sistema quando o
+    // promotor justifica no dia seguinte: conta como concluída, marcada em amarelo.
+    await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS auto_closed BOOLEAN DEFAULT false`);
+    await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS auto_closed_at TIMESTAMPTZ`);
+    await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS auto_closed_reason TEXT`);
+    if (!autoClosedBackfillDone) {
+      autoClosedBackfillDone = true;
+      // Corrige as justificadas antes desta regra: o promotor fechou como
+      // "não realizada" uma loja em que tinha feito check-in.
+      const fixed = await query(
+        `UPDATE merch_routes
+            SET status='completed', auto_closed=true, auto_closed_at=COALESCE(not_done_at, NOW()),
+                auto_closed_reason=not_done_reason, updated_at=NOW()
+          WHERE status='not_done' AND checkin_at IS NOT NULL
+            AND not_done_by IS NOT NULL AND not_done_by = promoter_id`
+      ).catch(() => ({ rowCount: 0 }));
+      if (fixed.rowCount) logInfo('routes.auto_closed_backfill', { count: fixed.rowCount });
+    }
   } catch (e) { /* ignore */ }
+}
+let autoClosedBackfillDone = false;
+
+// Rota da véspera teve atendimento? (check-in gravado ou em andamento)
+async function routeWasExecuted(routeId) {
+  const r = await query(
+    `SELECT r.status, r.checkin_at, r.organization_id,
+            EXISTS (SELECT 1 FROM pdv_visits v
+                     WHERE v.promoter_id = r.promoter_id AND v.pdv_id = r.pdv_id
+                       AND v.visit_date = r.visit_date AND v.checkin_at IS NOT NULL
+                       AND (COALESCE(r.window_start, r.scheduled_time, '00:00'::time) = '00:00'::time
+                            OR v.slot_time = COALESCE(r.window_start, r.scheduled_time, '00:00'::time))) AS has_visit
+       FROM merch_routes r WHERE r.id=$1`,
+    [routeId]
+  ).catch(async () => query(`SELECT status, checkin_at, organization_id, false AS has_visit FROM merch_routes WHERE id=$1`, [routeId]));
+  const row = r.rows[0];
+  if (!row) return false;
+  if (row.status === 'in_progress' || row.checkin_at || row.has_visit) return true;
+  // Fotos/produtos/categorias registrados também contam (mesma regra da reconciliação)
+  await reconcileExecutedRoutes(row.organization_id, null, null, routeId);
+  const again = await query(`SELECT status, checkin_at FROM merch_routes WHERE id=$1`, [routeId]);
+  return again.rows[0]?.status === 'in_progress' || !!again.rows[0]?.checkin_at;
 }
 
 // Promotor: pending justifications (past open routes)
@@ -4465,7 +4505,8 @@ router.get('/promotor/pending-justifications', promotorAuth, async (req, res) =>
     const todayStr = `${nowBR.getFullYear()}-${String(nowBR.getMonth()+1).padStart(2,'0')}-${String(nowBR.getDate()).padStart(2,'0')}`;
     const result = await query(
       `SELECT r.id, r.visit_date, r.scheduled_time, r.status, r.pdv_id, r.brand_id,
-              p.name as pdv_name, b.name as brand_name
+              p.name as pdv_name, b.name as brand_name,
+              (r.status = 'in_progress' OR r.checkin_at IS NOT NULL) AS executed
        FROM merch_routes r
        LEFT JOIN pdvs p ON p.id = r.pdv_id
        LEFT JOIN merch_brands b ON b.id = r.brand_id
@@ -4494,6 +4535,19 @@ router.post('/promotor/routes/:id/justify', promotorAuth, async (req, res) => {
     if (!check.rows.length) return res.status(404).json({ error: 'Rota não encontrada' });
     if (!['scheduled','confirmed','in_progress'].includes(check.rows[0].status)) {
       return res.status(400).json({ error: 'Rota não pode ser justificada neste status' });
+    }
+    // Com atendimento (check-in feito), a loja foi realizada: fecha como
+    // concluída "pelo sistema" (amarelo), guardando o motivo da falta de checkout.
+    if (await routeWasExecuted(req.params.id)) {
+      const done = await query(
+        `UPDATE merch_routes
+         SET status='completed', auto_closed=true, auto_closed_at=NOW(), auto_closed_reason=$2,
+             has_alert=true, completed_at=COALESCE(completed_at, NOW()),
+             completion_notes=COALESCE(completion_notes, $3), updated_at=NOW()
+         WHERE id=$1 RETURNING *`,
+        [req.params.id, String(reason).trim(), `Finalizada pelo sistema (sem checkout): ${String(reason).trim()}`]
+      );
+      return res.json(done.rows[0]);
     }
     const result = await query(
       `UPDATE merch_routes
