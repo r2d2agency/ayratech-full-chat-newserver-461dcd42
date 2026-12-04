@@ -630,9 +630,11 @@ function CategoryAfterPhotoGate({ catId, routeBrandId, categoryName, routeId, pd
 function CategoryExtraPhotosPanel({
   routeId, catId, routeBrandId, photos, hasAnyAfter, hasAnyBefore, completed,
   unlockBeforeUrl, unlockAfterUrl,
-  pdvName, brandName, promotorName, qualityConfig, onUploaded,
+  pdvName, brandName, promotorName, qualityConfig, onUploaded, photoMode = 'both',
 }: {
   routeId: string; catId: string; routeBrandId?: string;
+  /** Modo de fotos do checklist: "after" não oferece ANTES, "before" não oferece DEPOIS. */
+  photoMode?: 'before' | 'after' | 'both';
   photos: any[]; hasAnyAfter: boolean; hasAnyBefore: boolean; completed: boolean;
   unlockBeforeUrl?: string | null; unlockAfterUrl?: string | null;
   pdvName: string; brandName: string; promotorName?: string;
@@ -673,10 +675,10 @@ function CategoryExtraPhotosPanel({
   const beforePhotos = beforePhotosRaw.filter((p) => p !== beforePrimary);
   const afterPhotos = afterPhotosRaw.filter((p) => p !== afterPrimary);
 
-  // Regra: só pode adicionar mais ANTES se ainda NÃO começou fotos DEPOIS
-  const canAddBefore = !hasAnyAfter;
-  // Adicionar mais DEPOIS: sempre permitido
-  const canAddAfter = true;
+  // Regra: só pode adicionar mais ANTES se o checklist pede ANTES e ainda NÃO começou fotos DEPOIS
+  const canAddBefore = photoMode !== 'after' && !hasAnyAfter;
+  // Adicionar mais DEPOIS: permitido, exceto em checklist "Somente Antes"
+  const canAddAfter = photoMode !== 'before';
 
   const handleRemove = (i: number) => setNewPhotos((prev) => prev.filter((_, idx) => idx !== i));
 
@@ -801,7 +803,7 @@ function CategoryExtraPhotosPanel({
               <ImagePlus className="h-3.5 w-3.5 mr-1.5" /> Adicionar mais fotos DEPOIS
             </Button>
           )}
-          {!canAddBefore && hasAnyAfter && (
+          {!canAddBefore && hasAnyAfter && photoMode !== 'after' && (
             <p className="text-[10px] text-muted-foreground flex items-center gap-1">
               <Lock className="h-3 w-3" /> Não é possível adicionar fotos ANTES após iniciar as fotos DEPOIS.
             </p>
@@ -2175,6 +2177,7 @@ export default function PromotorRota() {
                       completed={isCompletedCategory}
                       unlockBeforeUrl={catStatus?.category_before_photo || null}
                       unlockAfterUrl={catStatus?.category_after_photo || null}
+                      photoMode={photoMode as 'before' | 'after' | 'both'}
                       pdvName={route.pdv_name}
                       brandName={currentBrand?.brand_name || route.brand_name}
                       promotorName={route.promoter_name}

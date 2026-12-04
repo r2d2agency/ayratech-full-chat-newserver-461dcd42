@@ -2018,11 +2018,22 @@ router.get('/rh/pdvs', async (req, res) => {
     const params = [orgId];
     let idx = 2;
     if (orgInfo?.brand_id) {
+      // Lojas do cliente: vinculadas à marca no cadastro ou com rota dela. Rotas
+      // multi-marca deixam merch_routes.brand_id nulo, a marca fica em route_brands.
+      const links = ['EXISTS (SELECT 1 FROM merch_routes r WHERE r.pdv_id = p.id AND r.brand_id = $2)'];
+      const exists = async (t) => !!(await query('SELECT to_regclass($1) AS t', [`public.${t}`])).rows[0]?.t;
+      if (await exists('route_brands')) {
+        links.push('EXISTS (SELECT 1 FROM merch_routes r JOIN route_brands rb ON rb.route_id = r.id WHERE r.pdv_id = p.id AND rb.brand_id = $2)');
+      }
+      if (await exists('merch_pdv_brands')) {
+        links.push('EXISTS (SELECT 1 FROM merch_pdv_brands pb WHERE pb.pdv_id = p.id AND pb.brand_id = $2 AND pb.active IS NOT FALSE)');
+      }
+      if (await exists('merch_pdv_brand_products')) {
+        links.push('EXISTS (SELECT 1 FROM merch_pdv_brand_products pbp WHERE pbp.pdv_id = p.id AND pbp.brand_id = $2 AND pbp.active IS NOT FALSE)');
+      }
       pdvsSql = `SELECT p.*, e.full_name as supervisor_name FROM pdvs p
         LEFT JOIN employees e ON e.id = p.supervisor_id
-        WHERE p.organization_id = $1 AND EXISTS (
-          SELECT 1 FROM merch_routes r WHERE r.pdv_id = p.id AND r.brand_id = $2
-        )`;
+        WHERE p.organization_id = $1 AND (${links.join(' OR ')})`;
       params.push(orgInfo.brand_id);
     }
     const result = await query(pdvsSql + ` ORDER BY p.name`, params);
