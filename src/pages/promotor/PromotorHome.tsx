@@ -879,6 +879,13 @@ export default function PromotorHome() {
   // servidor valida pela hora em que ela foi feita.
   const isOutsideSchedule = isOnline && scheduleStatus && !scheduleStatus.is_within_schedule;
 
+  // Confirmação antes de bater o ponto, para evitar batida por engano.
+  const [confirmPunch, setConfirmPunch] = useState<{ type: string; at: Date } | null>(null);
+  const requestPunch = () => {
+    if (punchLoading) return;
+    setConfirmPunch({ type: getNextPunchType(), at: new Date() });
+  };
+
   const handlePunch = async (facialVerified = false) => {
     if (gpsStatus !== 'active' || !currentPos) {
       toast({ title: 'GPS necessário', description: 'Ative a localização para bater o ponto', variant: 'destructive' });
@@ -1558,7 +1565,7 @@ export default function PromotorHome() {
                           );
                         }
                         setPunchGeoError(null);
-                        void handlePunch();
+                        requestPunch();
                       }}
                     >
                       <MapPin className="h-4 w-4 mr-1.5" /> Aproxime-se e tentar novamente
@@ -1566,7 +1573,7 @@ export default function PromotorHome() {
                   </div>
                 )}
                 <Button
-                  onClick={() => void handlePunch()}
+                  onClick={requestPunch}
                   disabled={!isPunchEligible || punchLoading || gpsStatus !== 'active' || (!canPunch && isOutsideSchedule)}
                   className={`w-full h-24 rounded-none text-lg font-bold ${
                     !canPunch && isOutsideSchedule
@@ -1705,7 +1712,7 @@ export default function PromotorHome() {
                       );
                     }
                     setPunchGeoError(null);
-                    void handlePunch();
+                    requestPunch();
                   }}
                 >
                   <MapPin className="h-4 w-4 mr-1.5" /> Aproxime-se e tentar novamente
@@ -1719,7 +1726,7 @@ export default function PromotorHome() {
               </div>
             )}
             <Button
-              onClick={() => void handlePunch()}
+              onClick={requestPunch}
               disabled={!isPunchEligible || punchLoading || gpsStatus !== 'active' || (!canPunch && isOutsideSchedule)}
               className={`w-full h-20 rounded-none text-lg font-bold ${
                 !canPunch && isOutsideSchedule
@@ -2037,6 +2044,43 @@ export default function PromotorHome() {
           <DialogFooter>
             <Button variant="outline" className="w-full" onClick={() => setShowQrScanner(false)} disabled={qrLoading}>
               Cancelar
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={!!confirmPunch} onOpenChange={(o) => { if (!o) setConfirmPunch(null); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Confirmar ponto?</DialogTitle>
+          </DialogHeader>
+          {confirmPunch && (
+            <div className="space-y-3 text-center">
+              <p className="text-2xl font-bold">{PUNCH_LABELS[confirmPunch.type] || confirmPunch.type}</p>
+              <p className="text-4xl font-bold tabular-nums">{format(confirmPunch.at, 'HH:mm')}</p>
+              {(dailyAssignment?.pdv_name || availablePdvs[0]?.name) && (
+                <p className="text-sm text-muted-foreground flex items-center justify-center gap-1">
+                  <MapPin className="h-4 w-4" /> {dailyAssignment?.pdv_name || availablePdvs[0]?.name}
+                </p>
+              )}
+              {todayPunches.length > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  Última batida hoje: {PUNCH_LABELS[todayPunches[todayPunches.length - 1]?.punch_type] || todayPunches[todayPunches.length - 1]?.punch_type}
+                  {todayPunches[todayPunches.length - 1]?.punched_at ? ` às ${format(new Date(todayPunches[todayPunches.length - 1].punched_at), 'HH:mm')}` : ''}
+                </p>
+              )}
+              <p className="text-sm">Confira antes de confirmar. Depois de registrado, só o RH pode ajustar.</p>
+            </div>
+          )}
+          <DialogFooter className="flex-row gap-2">
+            <Button variant="outline" className="flex-1 h-12" onClick={() => setConfirmPunch(null)}>
+              Cancelar
+            </Button>
+            <Button
+              className="flex-1 h-12 font-bold"
+              disabled={punchLoading}
+              onClick={() => { setConfirmPunch(null); void handlePunch(); }}
+            >
+              Confirmar
             </Button>
           </DialogFooter>
         </DialogContent>
