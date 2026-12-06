@@ -68,3 +68,15 @@ test('trocar seg/qua/sex por qui/sáb move as rotas da semana e remove só a sob
   assert.equal(diff.create.length, 0);
   assert.deepEqual(diff.remove.map((r: any) => r.visit_date), ['2026-12-11', '2026-12-18']);
 });
+
+test('seg/qua/sex com checklists marcados só na sexta cria os três dias', () => {
+  const plan = planSeries({
+    ...weekly, recurrence_until: '2026-12-11',
+    brands: [
+      brand('a', [1, 3, 5], [{ checklist_id: 'x', weekdays: [5] }]),
+      brand('b', [1, 3, 5], [{ checklist_id: 'y', weekdays: [5] }]),
+    ],
+  });
+  assert.deepEqual(plan.map((p) => p.date), ['2026-12-07', '2026-12-09', '2026-12-11']);
+  assert.deepEqual(plan[0].brands, [{ brand_id: 'a', checklist_ids: ['x'] }, { brand_id: 'b', checklist_ids: ['y'] }]);
+});

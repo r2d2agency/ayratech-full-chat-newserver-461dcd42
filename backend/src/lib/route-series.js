@@ -156,7 +156,9 @@ export function planSeries(input) {
       if (isMulti) {
         const set = perBrand[mb.brand_id];
         if (set && set.size > 0 && !set.has(wd)) continue;
-        if (entries.length > 0 && ids.length === 0) continue;
+        // A marca roda neste dia, mas nenhum checklist foi marcado para ele:
+        // usa o primeiro checklist da marca em vez de sumir com a rota do dia.
+        if (entries.length > 0 && ids.length === 0) ids = [entries[0].checklist_id];
       } else if (entries.length > 0 && ids.length === 0) {
         ids = [entries[0].checklist_id];
       }

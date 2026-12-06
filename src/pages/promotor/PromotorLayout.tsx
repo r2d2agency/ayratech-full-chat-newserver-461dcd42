@@ -7,6 +7,7 @@ import { useLiveQuery } from "dexie-react-hooks";
 import { db } from "@/lib/offline-db";
 import { PROMOTOR_AUTH_INVALID_EVENT, isPromotorTokenExpired } from "@/lib/promotor-session";
 import { cn } from "@/lib/utils";
+import { startGpsWarmup } from "@/lib/get-position";
 import { usePromotorNotifications, usePromotorMarkRead, useLocationTracking } from "@/hooks/use-promotor";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -68,6 +69,10 @@ function PromotorLayoutInner({ children }: PromotorLayoutProps) {
 
   // Track location every 60s during work hours
   useLocationTracking();
+
+  // GPS aquecido enquanto o app está na tela: sem internet o iPhone demora a
+  // achar a posição, e o check-in falhava até reabrir o app algumas vezes.
+  useEffect(() => startGpsWarmup(), []);
 
   // Apply saved promotor theme on mount
   useEffect(() => {

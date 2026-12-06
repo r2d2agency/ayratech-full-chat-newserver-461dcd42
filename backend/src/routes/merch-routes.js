@@ -901,7 +901,11 @@ router.post('/routes', async (req, res) => {
           const mb = brandsForThisDate[i];
           const entries = brandChecklists[mb.brand_id] || [];
           let ids = entries.length > 0 ? checklistsForWeekday(entries, dWeekday).map((c) => c.checklist_id) : [];
-          if (entries.length > 0 && ids.length === 0) continue; // marca sem checklist válido nesta data
+          // A marca roda nesta data (dias da marca), mas nenhum checklist foi
+          // marcado para este dia: usa o primeiro checklist da marca. Antes a
+          // marca era pulada e, sem nenhuma marca, a rota do dia era apagada
+          // (ex.: seg/qua/sex com checklist só na sexta criava só a sexta).
+          if (entries.length > 0 && ids.length === 0) ids = [entries[0].checklist_id];
           if (ids.length === 0 && mb.brand_id) {
             try {
               const cr = await query(`SELECT id FROM brand_checklists WHERE organization_id=$1 AND brand_id=$2 AND active=true ORDER BY created_at DESC LIMIT 1`, [orgId, mb.brand_id]);

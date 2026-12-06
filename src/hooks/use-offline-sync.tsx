@@ -3,6 +3,7 @@ import { db, type PendingApiCall, type PendingUpload, reopenOfflineDb } from '@/
 import { api, API_URL, getAuthToken } from '@/lib/api';
 
 import { logger } from '@/lib/logger';
+import { onlineManager } from '@tanstack/react-query';
 import { MAX_API_ATTEMPTS, classifyFailure, findBlockingCall, isTerminalCall } from '@/lib/offline-queue-rules';
 import { clearActionForCall } from '@/lib/offline-actions';
 import { invalidatePromotorSession, tokenForQueuedItem } from '@/lib/promotor-session';
@@ -208,6 +209,39 @@ export function useOnlineStatus() {
       window.removeEventListener('offline', handleOffline);
     };
   }, []);
+
+  // O app instalado no iPhone nem sempre recebe o evento 'online' (ex.: a
+  // internet volta com o app em segundo plano). Sem isso o app continuava
+  // "offline" e as fotos só subiam depois de fechar e abrir o app. Enquanto
+  // estiver offline, testa o servidor a cada 15s e ao voltar para a tela.
+  useEffect(() => {
+    if (isOnline) return;
+    let alive = true;
+    let probing = false;
+    const probe = async () => {
+      if (probing || document.visibilityState === 'hidden') return;
+      probing = true;
+      try {
+        if (await isServerReachable() && alive) {
+          logger.info('connectivity_changed', { event_name: 'connectivity_changed', state: 'online', online: true, via: 'probe' });
+          setIsOnline(true);
+          // As telas (React Query) também voltam a atualizar.
+          onlineManager.setOnline(true);
+        }
+      } finally {
+        probing = false;
+      }
+    };
+    const timer = setInterval(probe, 15000);
+    const onVisible = () => { if (document.visibilityState === 'visible') void probe(); };
+    document.addEventListener('visibilitychange', onVisible);
+    void probe();
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [isOnline]);
 
   return isOnline;
 }
