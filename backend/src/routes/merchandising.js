@@ -294,6 +294,19 @@ router.put('/brands/:id', async (req, res) => {
         [req.params.id, req.orgId]
       );
 
+      // 2b. Os produtos dessa marca nessas rotas saem junto. Antes ficavam na
+      // rota sem marca: o app não os mostrava, mas a conclusão da rota ainda
+      // pedia a foto da categoria deles. O que já foi feito fica registrado.
+      await query(
+        `DELETE FROM route_product_executions rpe
+          USING merch_routes r
+          WHERE rpe.route_id = r.id AND r.organization_id = $1 AND r.visit_date >= CURRENT_DATE
+            AND rpe.route_brand_id IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM route_brands rb WHERE rb.id = rpe.route_brand_id)
+            AND COALESCE(rpe.status, 'pending') <> 'completed'`,
+        [req.orgId]
+      );
+
       // 3. Deleta rotas futuras que ficaram sem nenhuma marca
       await query(
         `DELETE FROM merch_routes 

@@ -4391,6 +4391,14 @@ router.get('/promotor/routes/:id', promotorAuth, async (req, res) => {
     const existingCatKeys = new Set(categoryStatuses.map(c => `${c.category_id || 'null'}_${c.route_brand_id || 'null'}`));
     
     // Categorias presentes nas execuções (produtos)
+    // Produtos de uma marca que saiu da rota (ex.: marca inativada) ficam sem
+    // route_brand. O app não mostra essa marca, então eles não podem contar —
+    // antes pediam a foto de uma categoria que a promotora nem via.
+    if (routeBrands.length > 0) {
+      const liveBrandIds = new Set(routeBrands.map((rb) => String(rb.id)));
+      executions.rows = executions.rows.filter((e) => !e.route_brand_id || liveBrandIds.has(String(e.route_brand_id)));
+    }
+
     const categoriesByBrand = executions.rows.reduce((acc, exec) => {
       const key = `${exec.category_id || 'null'}_${exec.route_brand_id || 'null'}`;
       if (!acc[key]) {
@@ -5606,7 +5614,10 @@ router.post('/promotor/routes/:id/checkout', promotorAuth, async (req, res) => {
     const pending = allBrandsCheckinOnly
       ? { rows: [{ cnt: 0 }] }
       : await query(
-          `SELECT COUNT(*) as cnt FROM route_product_executions WHERE route_id=$1 AND status != 'completed'`,
+          // Ignora produtos de marca que saiu da rota (sem route_brand): o app não os mostra.
+          `SELECT COUNT(*) as cnt FROM route_product_executions rpe
+            WHERE rpe.route_id=$1 AND rpe.status != 'completed'
+              AND (rpe.route_brand_id IS NULL OR EXISTS (SELECT 1 FROM route_brands rb WHERE rb.id = rpe.route_brand_id))`,
           [req.params.id]
         );
 
