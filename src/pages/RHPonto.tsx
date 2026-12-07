@@ -24,7 +24,7 @@ import {
 } from "lucide-react";
 import { OvertimeRequestsPanel, useOvertimePendingCount } from "@/components/rh/OvertimeRequestsPanel";
 import { format, startOfWeek, endOfWeek, startOfMonth, endOfMonth, subDays, subMonths } from "date-fns";
-import { exportCartaoPontoPdf } from "@/lib/cartao-ponto-pdf";
+import { exportCartaoPontoPdf, exportCartoesPontoLotePdf } from "@/lib/cartao-ponto-pdf";
 import { api } from "@/lib/api";
 import * as XLSX from "xlsx";
 
@@ -214,6 +214,7 @@ export default function RHPonto() {
   const [cartaoEnd, setCartaoEnd] = useState(format(nowSaoPaulo(), "yyyy-MM-dd"));
   const [closedTabMonth, setClosedTabMonth] = useState(format(nowSaoPaulo(), "yyyy-MM"));
   const [closedEmployeeActionId, setClosedEmployeeActionId] = useState<string | null>(null);
+  const [batchPdfProgress, setBatchPdfProgress] = useState<{ done: number; total: number } | null>(null);
   const [closeActiveDialogOpen, setCloseActiveDialogOpen] = useState(false);
   const [closeActiveReferenceMonth, setCloseActiveReferenceMonth] = useState(format(nowSaoPaulo(), "yyyy-MM"));
   const [closeActiveMode, setCloseActiveMode] = useState<'all' | 'selected'>('all');
@@ -396,6 +397,49 @@ export default function RHPonto() {
       });
     } finally {
       setClosedEmployeeActionId(null);
+    }
+  };
+
+  // Todos os pontos fechados do mês num único PDF, um colaborador por página.
+  const downloadAllClosedPdf = async () => {
+    const list = closedEmployees;
+    if (!list.length || batchPdfProgress) return;
+    const { start, end } = monthDateRange(closedTabMonth);
+    const cards: CartaoPonto[] = [];
+    const failed: string[] = [];
+    setBatchPdfProgress({ done: 0, total: list.length });
+    try {
+      let next = 0;
+      // Quatro de cada vez: rápido sem sobrecarregar o servidor.
+      const worker = async () => {
+        while (next < list.length) {
+          const employee = list[next++];
+          try {
+            const params = new URLSearchParams({ employee_id: employee.id, start, end });
+            cards.push(await api<CartaoPonto>(`/api/rh/ponto/cartao?${params.toString()}`));
+          } catch {
+            failed.push(employee.full_name);
+          }
+          setBatchPdfProgress((p) => (p ? { ...p, done: p.done + 1 } : p));
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, list.length) }, worker));
+      if (!cards.length) {
+        toast({ title: "Não foi possível gerar o PDF", description: "Nenhum cartão de ponto pôde ser carregado.", variant: "destructive" });
+        return;
+      }
+      exportCartoesPontoLotePdf(cards, closedTabMonth);
+      if (failed.length) {
+        toast({
+          title: `PDF gerado sem ${failed.length} colaborador(es)`,
+          description: `Não foi possível carregar: ${failed.join(', ')}. Baixe esses individualmente.`,
+          variant: "destructive",
+        });
+      } else {
+        toast({ title: `PDF com ${cards.length} cartões de ponto gerado` });
+      }
+    } finally {
+      setBatchPdfProgress(null);
     }
   };
 
@@ -805,14 +849,26 @@ export default function RHPonto() {
                 <CardTitle className="text-sm flex items-center gap-2">
                   <Calendar className="h-4 w-4 text-primary" /> Pontos fechados do mês
                 </CardTitle>
-                <div className="max-w-xs space-y-1">
-                  <Label htmlFor="closed-tab-month">Mês de referência</Label>
-                  <Input
-                    id="closed-tab-month"
-                    type="month"
-                    value={closedTabMonth}
-                    onChange={(event) => setClosedTabMonth(event.target.value)}
-                  />
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="max-w-xs space-y-1">
+                    <Label htmlFor="closed-tab-month">Mês de referência</Label>
+                    <Input
+                      id="closed-tab-month"
+                      type="month"
+                      value={closedTabMonth}
+                      onChange={(event) => setClosedTabMonth(event.target.value)}
+                    />
+                  </div>
+                  <Button
+                    variant="outline"
+                    disabled={!closedEmployees.length || !!batchPdfProgress || loadingClosedTabStatuses}
+                    onClick={() => void downloadAllClosedPdf()}
+                  >
+                    <Download className="mr-1 h-4 w-4" />
+                    {batchPdfProgress
+                      ? `Gerando ${batchPdfProgress.done}/${batchPdfProgress.total}...`
+                      : `Baixar todos em um PDF (${closedEmployees.length})`}
+                  </Button>
                 </div>
               </CardHeader>
               <CardContent>

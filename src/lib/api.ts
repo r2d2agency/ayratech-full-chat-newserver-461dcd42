@@ -148,6 +148,8 @@ interface ApiOptions {
   headers?: Record<string, string>;
   silent?: boolean;
   fallbackToOtherBases?: boolean;
+  /** Desiste da requisição depois desse tempo (falha como queda de rede). */
+  timeoutMs?: number;
 }
 
 const getScopedAuthToken = (endpoint: string) => {
@@ -258,7 +260,7 @@ const notifyAuthInvalid = (endpoint?: string) => {
 
 
 export const api = async <T>(endpoint: string, options: ApiOptions = {}): Promise<T> => {
-  const { method = 'GET', body, auth = true, headers: customHeaders, silent = false, fallbackToOtherBases = true } = options;
+  const { method = 'GET', body, auth = true, headers: customHeaders, silent = false, fallbackToOtherBases = true, timeoutMs } = options;
 
   const normalizedEndpoint = normalizeEndpoint(endpoint);
   const endpointResilience = getResilienceConfig(normalizedEndpoint, method);
@@ -293,11 +295,14 @@ export const api = async <T>(endpoint: string, options: ApiOptions = {}): Promis
     const url = buildUrl(base, normalizedEndpoint);
 
     for (let attempt = 0; attempt <= retries; attempt++) {
+      const controller = timeoutMs ? new AbortController() : null;
+      const abortTimer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
       try {
         const response = await fetch(url, {
           method,
           headers,
           body: body ? JSON.stringify(body) : undefined,
+          signal: controller?.signal,
         });
 
         const contentType = response.headers.get('content-type') || '';
@@ -440,6 +445,8 @@ export const api = async <T>(endpoint: string, options: ApiOptions = {}): Promis
         }
 
         throw error;
+      } finally {
+        if (abortTimer) clearTimeout(abortTimer);
       }
     }
   }

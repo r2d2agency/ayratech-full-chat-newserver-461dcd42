@@ -57,7 +57,6 @@ export function PhotoSyncGallery() {
             variant="outline"
             className="h-7 text-xs"
             onClick={() => sync({ force: true })}
-            disabled={!isOnline || isSyncing}
           >
             {isSyncing ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" /> : <RefreshCw className="h-3.5 w-3.5 mr-1" />}
             Reenviar

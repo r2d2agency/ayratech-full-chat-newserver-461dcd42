@@ -28,7 +28,7 @@ import { logger } from "@/lib/logger";
 import { api } from "@/lib/api";
 import { db } from "@/lib/offline-db";
 import { useLiveQuery } from "dexie-react-hooks";
-import { getPosition } from "@/lib/get-position";
+import { getPosition, getPositionNear } from "@/lib/get-position";
 import { recordLocalAction } from "@/lib/offline-actions";
 import { applyActionsToRoute, type LocalAction } from "@/lib/offline-overlay";
 import { preloadPromotorRoutes } from "@/lib/offline-preload";
@@ -308,6 +308,10 @@ export default function PromotorHome() {
     } catch (_) { /* diagnostics only */ }
   }, []);
 
+  // Posição que passou na validação da área ao tocar na rota: o check-in usa
+  // a mesma, em vez de pedir outra leitura ao GPS (que podia cair fora).
+  const validatedPosRef = useRef<{ pdvId: string; pos: GeolocationPosition; at: number } | null>(null);
+
   const preValidateGeoForPdv = useCallback(async (pdvId: string, pdvName: string | undefined, mode: 'pdv_checkin' | 'punch') => {
     const { validatePdvLocation, formatDistanceMeters } = await import('@/lib/geofence');
     const target: any = (mode === 'punch' ? (dailyAssignment || availablePdvs[0]) : null) || null;
@@ -333,18 +337,24 @@ export default function PromotorHome() {
       if (listPdv) pdv = listPdv;
     }
 
-    let userPos: { lat: number; lng: number } | null = null;
-    if (mode === 'punch' && currentPos) {
+    const isInside = (lat: number, lng: number) => validatePdvLocation({
+      userLat: lat, userLng: lng,
+      pdvLat: pdv?.latitude, pdvLng: pdv?.longitude,
+      radiusMeters: pdv?.radius_meters, polygon: pdv?.geofence_polygon || null,
+    }).status !== 'outside';
+    let userPos: { lat: number; lng: number; accuracy?: number } | null = null;
+    if (mode === 'punch' && currentPos && isInside(currentPos.lat, currentPos.lng)) {
       userPos = currentPos;
     } else {
       try {
-        const p = await new Promise<GeolocationPosition>((resolve, reject) => {
-          if (!navigator.geolocation) return reject(new Error('GPS não suportado'));
-          navigator.geolocation.getCurrentPosition(resolve, reject, {
-            enableHighAccuracy: true, timeout: 10000, maximumAge: 0,
-          });
-        });
-        userPos = { lat: p.coords.latitude, lng: p.coords.longitude };
+        // Leitura rápida sem internet costuma vir imprecisa e cair fora do
+        // raio: se cair, o GPS é acompanhado mais um pouco antes de recusar.
+        const p = await getPositionNear(
+          (pp) => isInside(pp.coords.latitude, pp.coords.longitude),
+          () => toast({ title: 'Confirmando sua localização', description: 'Aguarde alguns segundos enquanto o GPS melhora a precisão.', duration: 8000 }),
+        );
+        userPos = { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy };
+        if (mode === 'pdv_checkin') validatedPosRef.current = { pdvId, pos: p, at: Date.now() };
       } catch (e: any) {
         if (e?.code === 1) throw new Error('Permissão de GPS negada. Por favor, autorize a localização.');
         if (e?.code === 2) throw new Error('Posição indisponível. Verifique se o GPS está ativado.');
@@ -378,7 +388,7 @@ export default function PromotorHome() {
       reportBlockedAttempt({
         lat: userPos.lat,
         lng: userPos.lng,
-        accuracy: null,
+        accuracy: userPos.accuracy ?? null,
         pdv_id: pdv?.id || pdvId || null,
         pdv_name: pdv?.name || pdvName || null,
         mode: preCheck.mode,
@@ -400,7 +410,7 @@ export default function PromotorHome() {
     }
 
     return userPos;
-  }, [todayRoutes, availablePdvs, dailyAssignment, currentPos, reportBlockedAttempt]);
+  }, [todayRoutes, availablePdvs, dailyAssignment, currentPos, reportBlockedAttempt, toast]);
 
   // PDV Check-in handler
   const handlePdvCheckin = useCallback(async (pdvId: string, photoOverride?: string, preferredRouteId?: string) => {
@@ -416,10 +426,13 @@ export default function PromotorHome() {
     try {
       logger.info('[handlePdvCheckin] Iniciando check-in da loja', { pdvId });
       
-      const pos = await getPosition().catch(err => {
-        logger.error('[handlePdvCheckin] Erro de GPS', { err, pdvId });
-        throw err;
-      });
+      const validated = validatedPosRef.current;
+      const pos = validated && validated.pdvId === pdvId && Date.now() - validated.at < 5 * 60_000
+        ? validated.pos
+        : await getPosition().catch(err => {
+            logger.error('[handlePdvCheckin] Erro de GPS', { err, pdvId });
+            throw err;
+          });
 
       const baseUrl = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
       

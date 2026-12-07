@@ -123,6 +123,48 @@ function watchBest(timeoutMs: number): Promise<GeolocationPosition> {
   });
 }
 
+/**
+ * Posição para validar a área do PDV. A primeira leitura sem internet costuma
+ * ser imprecisa ou de minutos atrás (ainda no caminho) e caía fora do raio;
+ * o promotor reabria o app até o GPS acertar. Agora, se a leitura cai fora,
+ * acompanhamos o GPS mais um pouco com leituras novas e ficamos com a primeira
+ * que cai dentro da área. Se nenhuma cair, devolve a mais precisa.
+ */
+export async function getPositionNear(
+  isInside: (pos: GeolocationPosition) => boolean,
+  onRefining?: () => void,
+): Promise<GeolocationPosition> {
+  const first = await getPosition();
+  if (isInside(first)) return first;
+  onRefining?.();
+  const started = Date.now();
+  const timeoutMs = navigator.onLine ? 25_000 : 45_000;
+  const refined = await new Promise<GeolocationPosition | null>((resolve) => {
+    if (!navigator.geolocation?.watchPosition) return resolve(null);
+    let best: GeolocationPosition | null = null;
+    let done = false;
+    let watchId: number | null = null;
+    const finish = (pos: GeolocationPosition | null) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+      resolve(pos);
+    };
+    const timer = setTimeout(() => finish(best), timeoutMs);
+    watchId = navigator.geolocation.watchPosition((pos) => {
+      // Leitura guardada pelo aparelho antes de começarmos: ignora.
+      if (pos.timestamp && pos.timestamp < started - 2_000) return;
+      remember(pos);
+      if (isInside(pos)) return finish(pos);
+      if (!best || pos.coords.accuracy < best.coords.accuracy) best = pos;
+    }, (err) => { if (err?.code === 1) finish(best); }, { enableHighAccuracy: true, maximumAge: 0, timeout: timeoutMs });
+    if (done) navigator.geolocation.clearWatch(watchId);
+  });
+  if (!refined) return first;
+  return isInside(refined) || refined.coords.accuracy <= first.coords.accuracy ? refined : first;
+}
+
 export async function getPosition(): Promise<GeolocationPosition> {
   const online = navigator.onLine;
   // GPS aquecido com leitura boa e recente: responde na hora.

@@ -57,8 +57,8 @@ function typeStyles(day: CartaoDay) {
   return null;
 }
 
-export function exportCartaoPontoPdf(data: CartaoPonto) {
-  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+// Desenha o cartão de um colaborador a partir da página atual do documento.
+function drawCartaoPonto(doc: jsPDF, data: CartaoPonto) {
   const margin = 12;
   let y = margin;
 
@@ -206,7 +206,13 @@ export function exportCartaoPontoPdf(data: CartaoPonto) {
   }
 
   doc.setTextColor(120);
+}
 
+const newDoc = () => new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+
+export function exportCartaoPontoPdf(data: CartaoPonto) {
+  const doc = newDoc();
+  drawCartaoPonto(doc, data);
   const slug = (data.employee.full_name || 'colaborador')
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
@@ -214,4 +220,16 @@ export function exportCartaoPontoPdf(data: CartaoPonto) {
     .toLowerCase()
     .replace(/^-|-$/g, '');
   doc.save(`cartao-ponto-${slug}-${data.period.start}_${data.period.end}.pdf`);
+}
+
+/** Um único PDF com o cartão de cada colaborador, cada um começando em página nova. */
+export function exportCartoesPontoLotePdf(cards: CartaoPonto[], referenceMonth: string) {
+  if (!cards.length) return;
+  const doc = newDoc();
+  const sorted = [...cards].sort((a, b) => (a.employee.full_name || '').localeCompare(b.employee.full_name || '', 'pt-BR'));
+  sorted.forEach((data, index) => {
+    if (index > 0) doc.addPage();
+    drawCartaoPonto(doc, data);
+  });
+  doc.save(`cartoes-ponto-fechados-${referenceMonth}.pdf`);
 }

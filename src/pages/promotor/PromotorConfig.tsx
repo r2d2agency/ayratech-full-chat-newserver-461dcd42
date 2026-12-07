@@ -494,10 +494,6 @@ export default function PromotorConfig() {
 
             <Button
               onClick={async () => {
-                if (!isOnline) {
-                  toast({ title: 'Sem conexão', description: 'Conecte-se a Wi-Fi ou 4G para sincronizar.', variant: 'destructive' });
-                  return;
-                }
                 if (totalQueue === 0) {
                   toast({ title: '✅ Tudo sincronizado', description: 'Não há itens pendentes.' });
                   return;
@@ -512,7 +508,6 @@ export default function PromotorConfig() {
                   toast({ title: `${remaining} item(ns) ainda pendente(s)`, description: 'Verifique a conexão e tente novamente.', variant: 'destructive' });
                 }
               }}
-              disabled={isSyncing || !isOnline}
               size="sm"
               className="w-full gap-2"
             >

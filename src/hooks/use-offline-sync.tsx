@@ -65,6 +65,11 @@ async function readResponseError(response: Response) {
 // algum bloqueio de rede específico daquele envio) ficava repetindo o mesmo
 // erro genérico pra sempre, sem nenhum jeito de destravar a fila.
 const MAX_UPLOAD_ATTEMPTS = 6;
+const UPLOAD_GAVE_UP = 'parou de tentar sozinho';
+// Uma requisição da fila sem resposta não pode segurar a sincronização.
+const QUEUE_CALL_TIMEOUT_MS = 60_000;
+// Sincronização sem nenhum avanço por esse tempo é considerada travada.
+const SYNC_STALL_MS = 150_000;
 const RETRY_BASE_MS = 5000;
 const RETRY_MAX_MS = 5 * 60 * 1000;
 
@@ -81,12 +86,14 @@ const RETRY_MAX_MS = 5 * 60 * 1000;
 // TODOS os itens, mesmo os que já bateram o limite — é um pedido explícito
 // do usuário, diferente do retry automático silencioso.
 async function resetStuckUploads(force = false, accountKey: string | null = getCurrentOfflineAccountKey()) {
-  const withinLimit = (u: PendingUpload) => force || (u.attempts || 0) < MAX_UPLOAD_ATTEMPTS;
+  const withinLimit = (u: PendingUpload) => force || !u.error?.includes(UPLOAD_GAVE_UP);
+  // Pedido manual: tenta já, sem esperar o intervalo entre tentativas.
+  const forced = { status: 'pending' as const, attempts: 0, retryAt: undefined, error: undefined };
   try {
     await db.pending_uploads
-      .where('status').anyOf('failed', 'uploading')
+      .where('status').anyOf('failed', 'uploading', ...(force ? ['pending'] : []))
       .and((u) => u.accountKey === accountKey && withinLimit(u))
-      .modify(force ? { status: 'pending', attempts: 0 } : { status: 'pending' });
+      .modify(force ? forced : { status: 'pending' });
     return;
   } catch (err: any) {
     logger.warn('[OfflineSync] Reset em lote de fotos falhou, tentando item a item', { error: err?.message });
@@ -96,7 +103,7 @@ async function resetStuckUploads(force = false, accountKey: string | null = getC
   for (const item of stuck) {
     if (!item.id || !withinLimit(item)) continue;
     try {
-      await db.pending_uploads.update(item.id, force ? { status: 'pending', attempts: 0 } : { status: 'pending' });
+      await db.pending_uploads.update(item.id, force ? forced : { status: 'pending' });
     } catch (err: any) {
       // Esse registro específico está corrompido e nunca vai conseguir
       // sincronizar (o dado armazenado no aparelho está ilegível) — melhor
@@ -161,7 +168,14 @@ async function releaseSyncLease() {
   if (lease?.ownerId === SYNC_OWNER_ID) await db.sync_leases.delete(SYNC_LEASE_NAME);
 }
 
-async function resetStuckApiCalls() {
+async function resetStuckApiCalls(force = false) {
+  if (force) {
+    // Pedido manual: o que ainda pode ser reenviado vai agora, sem esperar.
+    await db.pending_api_calls
+      .filter((call) => (call.attempts || 0) < MAX_API_ATTEMPTS && !call.error?.includes('(não será reenviado automaticamente)') && !!call.retryAt)
+      .modify({ retryAt: undefined })
+      .catch(() => {});
+  }
   try {
     await db.pending_api_calls
       .where('status').anyOf('failed', 'processing')
@@ -189,7 +203,15 @@ async function resetStuckApiCalls() {
 }
 
 export function useOnlineStatus() {
+  return useConnectivity().isOnline;
+}
+
+function useConnectivity() {
   const [isOnline, setIsOnline] = useState(navigator.onLine);
+  const markOnline = useCallback(() => {
+    setIsOnline(true);
+    onlineManager.setOnline(true);
+  }, []);
 
   useEffect(() => {
     const handleOnline = () => {
@@ -243,15 +265,18 @@ export function useOnlineStatus() {
     };
   }, [isOnline]);
 
-  return isOnline;
+  return { isOnline, markOnline };
 }
 
 // A lógica completa fica aqui, numa função interna — useOfflineSync() (a API
 // pública, no fim do arquivo) só decide se cria uma instância nova ou reusa
 // a instância compartilhada do OfflineSyncProvider.
 function useOfflineSyncState() {
-  const isOnline = useOnlineStatus();
+  const { isOnline, markOnline } = useConnectivity();
   const [isSyncing, setIsSyncing] = useState(false);
+  // Último avanço da sincronização em curso (para detectar uma rodada travada).
+  const syncProgressAtRef = useRef(0);
+  const syncRunRef = useRef(0);
   const [syncProgress, setSyncProgress] = useState<{ total: number; done: number; failed: number }>({ total: 0, done: 0, failed: 0 });
   const syncingRef = useRef(false);
   const rerunRef = useRef(false);
@@ -294,15 +319,28 @@ function useOfflineSyncState() {
 
   const sync = useCallback(async (options?: { force?: boolean }) => {
     const force = options?.force === true;
-    if (!isOnline) return;
+    if (!isOnline) {
+      // Toque manual em "Reenviar": o iPhone às vezes não avisa que a internet
+      // voltou. Testa o servidor e, se responder, envia na hora.
+      if (!force || !(await isServerReachable())) return;
+      markOnline();
+    }
     // Ref-based lock: state (`isSyncing`) fica desatualizado em closures e
     // permite execuções paralelas de sync() que duplicam uploads.
     if (syncingRef.current) {
-      // Entrou item novo durante o envio: roda de novo ao terminar.
-      rerunRef.current = true;
-      return;
+      const stalled = Date.now() - syncProgressAtRef.current > SYNC_STALL_MS;
+      if (!stalled) {
+        // Entrou item novo durante o envio: roda de novo ao terminar.
+        rerunRef.current = true;
+        return;
+      }
+      // A rodada anterior ficou presa (o iPhone suspendeu uma conexão): começa
+      // outra. Os envios usam chave de idempotência, então não duplicam.
+      logger.warn('[OfflineSync] Sincronização anterior travada, reiniciando');
     }
     syncingRef.current = true;
+    syncProgressAtRef.current = Date.now();
+    const myRun = ++syncRunRef.current;
     setIsSyncing(true);
     const accountKey = getCurrentOfflineAccountKey();
     const leaseAcquired = await acquireSyncLease(accountKey).catch(async (err: any) => {
@@ -318,8 +356,10 @@ function useOfflineSyncState() {
     }
 
     const leaseHeartbeat = window.setInterval(() => {
-      void renewSyncLease(accountKey);
+      // Rodada presa não renova o lease: outra pode assumir.
+      if (Date.now() - syncProgressAtRef.current <= SYNC_STALL_MS) void renewSyncLease(accountKey);
     }, Math.floor(SYNC_LEASE_TTL_MS / 3));
+    const progressed = () => { syncProgressAtRef.current = Date.now(); };
 
     try {
     // Recupera itens travados em 'uploading'/'processing' de execuções anteriores
@@ -334,7 +374,7 @@ function useOfflineSyncState() {
     // item quando o lote falha, removendo (e avisando) só o registro
     // irrecuperável em vez de travar todo mundo.
     await resetStuckUploads(force, accountKey);
-    await resetStuckApiCalls();
+    await resetStuckApiCalls(force);
 
     const now = Date.now();
     const pendingUploads = (await db.pending_uploads.where('status').equals('pending').toArray())
@@ -500,6 +540,7 @@ function useOfflineSyncState() {
         }
 
         await db.pending_uploads.delete(upload.id!);
+        progressed();
         setSyncProgress(p => ({ ...p, done: p.done + 1 }));
       } catch (err: any) {
         // Sem rede ou sessão vencida não é defeito da foto: não gasta tentativa.
@@ -514,7 +555,11 @@ function useOfflineSyncState() {
           return;
         }
         const attempts = (upload.attempts || 0) + 1;
-        const cappedOut = attempts >= MAX_UPLOAD_ATTEMPTS;
+        // Só desiste sozinho quando o servidor recusa a foto (4xx). Falha de
+        // rede ou do servidor continua tentando, no máximo a cada 5 minutos —
+        // antes a foto parava após 6 falhas na volta da internet e não subia.
+        const refused = typeof err?.status === 'number' && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429;
+        const cappedOut = refused && attempts >= MAX_UPLOAD_ATTEMPTS;
         logger.error('[OfflineSync] Erro no upload', {
           id: upload.id,
           error: err.message,
@@ -527,7 +572,7 @@ function useOfflineSyncState() {
           attempts,
           retryAt: cappedOut ? undefined : Date.now() + Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** Math.max(0, attempts - 1)),
           error: cappedOut
-            ? `${err.message} — falhou ${attempts}x, parou de tentar sozinho. Toque em "Reenviar" ou descarte a foto.`
+            ? `${err.message} — falhou ${attempts}x, ${UPLOAD_GAVE_UP}. Toque em "Reenviar" ou descarte a foto.`
             : err.message,
         });
         setSyncProgress(p => ({ ...p, failed: p.failed + 1 }));
@@ -636,9 +681,13 @@ function useOfflineSyncState() {
           // ("[OfflineSync] Erro na chamada API") — dificultando saber
           // quantos incidentes realmente aconteceram.
           silent: true,
+          // Sem limite, uma conexão que o iPhone deixou pendurada ao trocar
+          // de rede segurava a sincronização inteira até reabrir o app.
+          timeoutMs: QUEUE_CALL_TIMEOUT_MS,
         });
 
         await db.pending_api_calls.delete(call.id!);
+        progressed();
         await clearActionForCall(call);
         if (call.url.includes('/categories/') && call.url.includes('/after-photo')) {
           const routeMatch = call.url.match(/\/promotor\/routes\/([^/]+)\/categories\/([^/]+)\/after-photo/);
@@ -859,9 +908,12 @@ function useOfflineSyncState() {
     }
     } finally {
       window.clearInterval(leaseHeartbeat);
-      await releaseSyncLease().catch(() => {});
-      syncingRef.current = false;
-      setIsSyncing(false);
+      // Uma rodada antiga que destravou tarde não solta a trava da rodada nova.
+      if (syncRunRef.current === myRun) {
+        await releaseSyncLease().catch(() => {});
+        syncingRef.current = false;
+        setIsSyncing(false);
+      }
       if (rerunRef.current) {
         rerunRef.current = false;
         setTimeout(() => void syncRef.current?.(), 100);
@@ -870,7 +922,7 @@ function useOfflineSyncState() {
         window.dispatchEvent(new CustomEvent('offline-sync-finished'));
       }
     }
-  }, [isOnline]);
+  }, [isOnline, markOnline]);
   const syncRef = useRef(sync);
   syncRef.current = sync;
 

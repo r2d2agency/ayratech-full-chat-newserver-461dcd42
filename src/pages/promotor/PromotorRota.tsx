@@ -6,7 +6,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { usePunchGate } from "@/lib/punch-gate";
 import { api } from "@/lib/api";
 import { db } from "@/lib/offline-db";
-import { getPosition } from "@/lib/get-position";
+import { getPosition, getPositionNear } from "@/lib/get-position";
+import { validatePdvLocation as validateRoutePdv } from "@/lib/geofence";
 import { persistOfflineAction, recordLocalAction } from "@/lib/offline-actions";
 import { type LocalAction } from "@/lib/offline-overlay";
 import { waitForUploadedPhoto } from "@/lib/uploaded-photo";
@@ -1363,7 +1364,17 @@ export default function PromotorRota() {
     //    usuário não deve perder tempo com biometria se está longe do PDV/Sede.
     let pos: GeolocationPosition;
     try {
-      pos = await getPosition();
+      // Leitura rápida sem internet costuma vir imprecisa e cair fora do raio:
+      // se cair, o GPS é acompanhado mais um pouco antes de recusar.
+      const rr = (route as any) || {};
+      pos = await getPositionNear(
+        (p) => validateRoutePdv({
+          userLat: p.coords.latitude, userLng: p.coords.longitude,
+          pdvLat: rr.pdv_lat, pdvLng: rr.pdv_lng, radiusMeters: rr.pdv_radius,
+          polygon: rr.pdv_geofence_polygon || null,
+        }).status !== 'outside',
+        () => toast.info('Confirmando sua localização. Aguarde alguns segundos enquanto o GPS melhora a precisão.', { duration: 8000 }),
+      );
     } catch (err: any) {
       // Sem GPS não há como provar a presença (o servidor recusaria depois).
       // Libera o botão e explica, em vez de travar o check-in em silêncio.

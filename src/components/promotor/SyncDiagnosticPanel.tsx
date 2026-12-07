@@ -142,7 +142,6 @@ export function SyncDiagnosticPanel() {
               variant="outline" 
               className="w-full text-xs h-8 border-yellow-300 bg-yellow-100 hover:bg-yellow-200 text-yellow-800"
               onClick={() => sync({ force: true })}
-              disabled={isSyncing || !isOnline}
             >
               {isSyncing ? <Loader2 className="h-3 w-3 animate-spin mr-2" /> : <RefreshCw className="h-3 w-3 mr-2" />}
               Tentar Sincronizar Agora
@@ -175,13 +174,13 @@ export function SyncDiagnosticPanel() {
                   <p className="truncate text-muted-foreground">{failure.label}</p>
                   <p className="text-destructive mt-1 break-words">{failure.error}</p>
                   {failure.id.startsWith('call-') && (
-                    <Button size="sm" variant="outline" className="mt-2 h-6 text-[10px]" disabled={!isOnline || isSyncing}
+                    <Button size="sm" variant="outline" className="mt-2 h-6 text-[10px]"
                       onClick={() => retryFailedApiCall(Number(failure.id.replace('call-', ''))).catch(() => {})}>
                       Tentar novamente
                     </Button>
                   )}
                   {failure.id.startsWith('upload-') && (
-                    <Button size="sm" variant="outline" className="mt-2 h-6 text-[10px]" disabled={!isOnline || isSyncing}
+                    <Button size="sm" variant="outline" className="mt-2 h-6 text-[10px]"
                       onClick={() => retryFailedUpload(String(failure.id.replace('upload-', ''))).catch(() => {})}>
                       Reenviar foto
                     </Button>
