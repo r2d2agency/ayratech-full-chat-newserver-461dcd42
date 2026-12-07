@@ -51,7 +51,8 @@ export function applyActionsToHome(home: any, actions: LocalAction[]): any {
   for (const a of actions) {
     if (a.type !== 'punch' || saoPauloDate(new Date(a.timestamp)) !== today) continue;
     if (punches.some((p: any) => p.id === a.slotKey)) continue;
-    punches.push({ id: a.slotKey, punch_type: a.payload?.punch_type, punched_at: a.timestamp, is_offline: true, sync_status: 'pending' });
+    // _local: só existe no aparelho; o RH ainda não vê esta batida.
+    punches.push({ id: a.slotKey, punch_type: a.payload?.punch_type, punched_at: a.timestamp, is_offline: true, sync_status: 'pending', _local: true });
   }
   return { ...home, today_routes: routes, pdv_visits: visits, today_punches: punches, ...summarize(routes) };
 }

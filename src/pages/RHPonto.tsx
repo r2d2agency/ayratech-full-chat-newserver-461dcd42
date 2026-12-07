@@ -20,8 +20,9 @@ import { useToast } from "@/hooks/use-toast";
 import {
   Plus, Clock, Smartphone, MapPin, CheckCircle2, AlertTriangle, Wifi, WifiOff,
   Download, FileSpreadsheet, CalendarDays, CalendarRange, Calendar, Filter,
-  TrendingUp, UserX, ShieldAlert, Pencil, Trash2, Wrench, Search, RotateCcw
+  TrendingUp, UserX, ShieldAlert, Pencil, Trash2, Wrench, Search, RotateCcw, History
 } from "lucide-react";
+import { PontoLogPanel } from "@/components/rh/PontoLogPanel";
 import { OvertimeRequestsPanel, useOvertimePendingCount } from "@/components/rh/OvertimeRequestsPanel";
 import { format, startOfWeek, endOfWeek, startOfMonth, endOfMonth, subDays, subMonths } from "date-fns";
 import { exportCartaoPontoPdf, exportCartoesPontoLotePdf } from "@/lib/cartao-ponto-pdf";
@@ -841,7 +842,12 @@ export default function RHPonto() {
             <TabsTrigger value="closed" className="gap-2">
               <Calendar className="h-4 w-4" /> Pontos fechados ({closedEmployees.length})
             </TabsTrigger>
+            <TabsTrigger value="log" className="gap-2"><History className="h-4 w-4" /> Log</TabsTrigger>
           </TabsList>
+
+          <TabsContent value="log">
+            <PontoLogPanel employees={employees as Array<{ id: string; full_name: string }>} />
+          </TabsContent>
 
           <TabsContent value="closed">
             <Card>

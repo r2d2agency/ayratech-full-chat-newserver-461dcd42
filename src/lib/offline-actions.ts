@@ -17,10 +17,18 @@ export async function recordLocalAction(qc: QueryClient, action: LocalAction) {
   const actions = [action];
   const home = qc.getQueryData<any>(['promotor-home']);
   const config = qc.getQueryData<any>(['promotor-punch-on-checkin']);
+  // A tela inicial pode não estar carregada (app aberto direto na rota): a
+  // entrada de hoje também pode estar só na fila do aparelho. Sem olhar a fila,
+  // o segundo check-in do dia mostrava uma segunda "Entrada".
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+  const entradaQueued = action.type === 'checkin' && (await getPendingActions()).some((a) =>
+    a.type === 'punch' && a.payload?.punch_type === 'entrada'
+    && new Date(a.timestamp).toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' }) === today);
   // Empresa com 'ponto pelo check-in': o servidor criará a entrada ao receber
   // este check-in; sem isto o app ofereceria 'Entrada' de novo.
   if (action.type === 'checkin' && config?.enabled
     && !['pj', 'freelance', 'freelancer'].includes(String(home?.employee?.employment_type || 'clt').trim().toLowerCase())
+    && !entradaQueued
     && !(home?.today_punches || []).some((p: any) => p.punch_type === 'entrada')) {
     actions.push({ type: 'punch', routeId: action.routeId, slotKey: `checkin-${action.routeId}`, timestamp: action.timestamp, payload: { punch_type: 'entrada' } });
   }

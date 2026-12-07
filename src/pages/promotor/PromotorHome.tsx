@@ -1633,7 +1633,10 @@ export default function PromotorHome() {
                     {todayPunches.map((p: any) => (
                       <div key={p.id} className="flex items-center justify-between text-xs">
                         <span>{PUNCH_LABELS[p.punch_type] || p.punch_type}</span>
-                        <span className="text-muted-foreground">{format(new Date(p.punched_at), 'HH:mm')}</span>
+                        <span className="text-muted-foreground">
+                          {format(new Date(p.punched_at), 'HH:mm')}
+                          {p._local && <span className="ml-1 text-amber-600 dark:text-amber-400">• aguardando envio</span>}
+                        </span>
                       </div>
                     ))}
                   </div>
@@ -1786,7 +1789,10 @@ export default function PromotorHome() {
                 {todayPunches.map((p: any) => (
                   <div key={p.id} className="flex items-center justify-between text-xs">
                     <span>{PUNCH_LABELS[p.punch_type] || p.punch_type}</span>
-                    <span className="text-muted-foreground">{format(new Date(p.punched_at), 'HH:mm')}</span>
+                    <span className="text-muted-foreground">
+                      {format(new Date(p.punched_at), 'HH:mm')}
+                      {p._local && <span className="ml-1 text-amber-600 dark:text-amber-400">• aguardando envio</span>}
+                    </span>
                   </div>
                 ))}
               </div>

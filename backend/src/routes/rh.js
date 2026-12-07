@@ -949,12 +949,21 @@ router.delete('/app-punches/:id', async (req, res) => {
     await ensurePunchAdjustmentCols();
     const orgId = await getUserOrgId(req.userId);
     const reason = req.query.reason || req.body?.reason || 'Removido pelo RH';
-    // Log before delete
+    // Log before delete. field_name leva o colaborador ('punch:<id>') e
+    // old_value a batida apagada, para o Log do Ponto mostrar a exclusão.
     try {
+      const gone = await query(
+        `SELECT employee_id, punch_type,
+                to_char(punched_at AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YYYY HH24:MI') AS at
+           FROM time_punches WHERE id=$1 AND organization_id=$2`,
+        [req.params.id, orgId]
+      );
+      const p = gone.rows[0];
       await query(
         `INSERT INTO rh_audit_log (organization_id, entity_type, entity_id, action, field_name, old_value, new_value, changed_by)
-         VALUES ($1,'time_punch',$2,'delete','punch',$3,NULL,$4)`,
-        [orgId, req.params.id, reason, req.userId]
+         VALUES ($1,'time_punch',$2,'delete',$3,$4,NULL,$5)`,
+        [orgId, req.params.id, p ? `punch:${p.employee_id}` : 'punch',
+         p ? `${p.punch_type} de ${p.at} — motivo: ${reason}` : reason, req.userId]
       );
     } catch {}
     const r = await query(`DELETE FROM time_punches WHERE id=$1 AND organization_id=$2 RETURNING id`, [req.params.id, orgId]);
@@ -1977,6 +1986,119 @@ router.get('/ponto/cartao/audit', async (req, res) => {
   } catch (err) {
     logError('rh.ponto.cartao.audit', err);
     res.status(500).json({ error: 'Erro ao carregar o histórico' });
+  }
+});
+
+// GET /ponto/log?start=&end=&employee_id=
+// Linha do tempo do ponto: batidas (com quando chegaram ao servidor), correções
+// do RH, check-ins/checkouts de rota e tentativas recusadas por estar fora da
+// área. Serve para responder "o app mostra a batida e o RH não": se não há
+// registro aqui, a batida nunca chegou ao servidor (ficou na fila do aparelho).
+router.get('/ponto/log', async (req, res) => {
+  const { start, end } = req.query;
+  const employeeId = req.query.employee_id || null;
+  if (!isValidCivilDate(start) || !isValidCivilDate(end)) {
+    return res.status(400).json({ error: 'start e end devem ser datas válidas (YYYY-MM-DD)' });
+  }
+  if (end < start) return res.status(400).json({ error: 'A data final é anterior à inicial' });
+  try {
+    const orgId = req.query.org_id || await getUserOrgId(req.userId);
+    if (!orgId) return res.status(400).json({ error: 'Organização não encontrada' });
+    await ensurePunchAdjustmentCols();
+    const params = [orgId, start, end, employeeId];
+    const inPeriod = (col) => `(${col} AT TIME ZONE 'America/Sao_Paulo')::date BETWEEN $2::date AND $3::date`;
+    const events = [];
+    const safe = async (label, sql) => {
+      try { return (await query(sql, params)).rows; } catch (err) { logError(`rh.ponto.log.${label}`, err); return []; }
+    };
+
+    const punches = await safe('punches', `
+      SELECT t.id, t.employee_id, e.full_name AS employee_name, t.punch_type, t.punched_at, t.created_at,
+             t.source, t.is_offline, t.geo_status, t.distance_from_pdv, t.justification,
+             t.manual_adjustment, t.adjustment_reason, t.adjusted_at, u.name AS adjusted_by_name,
+             p.name AS pdv_name
+        FROM time_punches t
+        JOIN employees e ON e.id = t.employee_id
+        LEFT JOIN pdvs p ON p.id = t.pdv_id
+        LEFT JOIN users u ON u.id = t.adjusted_by
+       WHERE t.organization_id = $1 AND ${inPeriod('t.punched_at')}
+         AND ($4::uuid IS NULL OR t.employee_id = $4::uuid)`);
+    for (const r of punches) {
+      events.push({
+        id: `punch-${r.id}`, kind: 'punch', at: r.punched_at, received_at: r.created_at,
+        employee_id: r.employee_id, employee_name: r.employee_name,
+        punch_type: r.punch_type, source: r.source, offline: !!r.is_offline,
+        geo_status: r.geo_status, distance_meters: r.distance_from_pdv != null ? Number(r.distance_from_pdv) : null,
+        pdv_name: r.pdv_name, note: r.justification || null,
+        adjusted: !!r.manual_adjustment, adjustment_reason: r.adjustment_reason || null,
+        adjusted_by: r.adjusted_by_name || null, adjusted_at: r.adjusted_at || null,
+      });
+    }
+
+    const corrections = await safe('corrections', `
+      SELECT a.id, a.action, a.field_name, a.old_value, a.new_value, a.created_at, u.name AS editor_name,
+             e.id AS employee_id, e.full_name AS employee_name
+        FROM rh_audit_log a
+        JOIN employees e ON e.organization_id = a.organization_id
+         AND (
+           (a.field_name LIKE 'times:%' AND a.entity_id = e.id)
+           OR a.field_name = 'punch:' || e.id::text
+         )
+        LEFT JOIN users u ON u.id = a.changed_by
+       WHERE a.organization_id = $1 AND a.entity_type = 'time_punch'
+         AND ${inPeriod('a.created_at')}
+         AND ($4::uuid IS NULL OR e.id = $4::uuid)`);
+    for (const r of corrections) {
+      const day = String(r.field_name || '').startsWith('times:') ? String(r.field_name).slice(6) : null;
+      events.push({
+        id: `audit-${r.id}`, kind: r.action === 'delete' ? 'deleted' : 'correction', at: r.created_at,
+        employee_id: r.employee_id, employee_name: r.employee_name,
+        day, old_value: r.old_value, new_value: r.new_value, editor: r.editor_name || null,
+      });
+    }
+
+    const visits = await safe('route_logs', `
+      SELECT l.id, l.action, l.created_at, l.details, e.id AS employee_id, e.full_name AS employee_name, p.name AS pdv_name
+        FROM route_execution_logs l
+        JOIN merch_routes r ON r.id = l.route_id
+        JOIN employees e ON e.id = l.performed_by
+        LEFT JOIN pdvs p ON p.id = r.pdv_id
+       WHERE e.organization_id = $1 AND l.action IN ('checkin', 'checkout')
+         AND ${inPeriod("COALESCE(NULLIF(l.details->>'offline_at', '')::timestamptz, l.created_at)")}
+         AND ($4::uuid IS NULL OR e.id = $4::uuid)`);
+    for (const r of visits) {
+      const offlineAt = r.details?.offline_at || null;
+      events.push({
+        id: `route-${r.id}`, kind: r.action, at: offlineAt || r.created_at, received_at: r.created_at,
+        employee_id: r.employee_id, employee_name: r.employee_name, pdv_name: r.pdv_name,
+        offline: !!r.details?.offline,
+      });
+    }
+
+    const refused = await safe('refused', `
+      SELECT a.id, a.attempt_at, a.action, a.reason, a.distance_meters, a.radius_meters, a.accuracy_meters,
+             e.id AS employee_id, e.full_name AS employee_name, p.name AS pdv_name
+        FROM pdv_geofence_attempts a
+        JOIN employees e ON e.id = a.promoter_id AND e.organization_id = $1
+        LEFT JOIN pdvs p ON p.id = a.pdv_id
+       WHERE a.accepted = false AND ${inPeriod('a.attempt_at')}
+         AND ($4::uuid IS NULL OR e.id = $4::uuid)`);
+    for (const r of refused) {
+      events.push({
+        id: `refused-${r.id}`, kind: 'refused', at: r.attempt_at,
+        employee_id: r.employee_id, employee_name: r.employee_name, pdv_name: r.pdv_name,
+        action: r.action, note: r.reason || null,
+        distance_meters: r.distance_meters != null ? Math.round(Number(r.distance_meters)) : null,
+        radius_meters: r.radius_meters != null ? Number(r.radius_meters) : null,
+        accuracy_meters: r.accuracy_meters != null ? Math.round(Number(r.accuracy_meters)) : null,
+      });
+    }
+
+    events.sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
+    res.json({ events: events.slice(0, 2000), truncated: events.length > 2000 });
+  } catch (err) {
+    logError('rh.ponto.log', err);
+    res.status(500).json({ error: 'Erro ao carregar o log do ponto' });
   }
 });
 
