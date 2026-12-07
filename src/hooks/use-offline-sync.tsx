@@ -884,6 +884,39 @@ function useOfflineSyncState() {
           continue;
         }
 
+        // Conclusão de rota recusada pelo servidor (ex.: contagem de estoque
+        // pendente): antes saía da fila em silêncio, a rota voltava a aberta e
+        // o checkout da loja ficava preso em "rotas pendentes".
+        if (/\/promotor\/routes\/[^/]+\/checkout$/.test(call.url)) {
+          const msg = response?.message || response?.error || err.message;
+          try {
+            const { toast } = await import('sonner');
+            toast.error('Rota não concluída', { description: `${msg} Abra a rota, resolva e conclua de novo.`, richColors: true, duration: 15000 });
+          } catch {}
+        }
+
+        // Checkout da loja recusado com rotas ainda abertas no servidor. Ele só
+        // é enviado depois das rotas da loja saírem da fila (findBlockingCall),
+        // então insistir não resolve: alguma rota não foi concluída lá.
+        if (call.url.endsWith('/promotor/pdv-checkout') && typeof response?.remaining === 'number' && response.remaining > 0) {
+          await clearActionForCall(call);
+          await db.pending_api_calls.update(call.id!, {
+            status: 'failed',
+            attempts: (call.attempts || 0) + 1,
+            error: `${response.remaining} rota(s) desta loja não foram concluídas no servidor. Conclua as rotas e faça o checkout da loja de novo. (não será reenviado automaticamente)`,
+          });
+          try {
+            const { toast } = await import('sonner');
+            toast.error('Checkout da loja não enviado', {
+              description: `${response.remaining} rota(s) desta loja ainda constam como abertas. Abra as rotas, conclua de novo e refaça o checkout da loja.`,
+              richColors: true,
+              duration: 15000,
+            });
+          } catch {}
+          setSyncProgress(p => ({ ...p, failed: p.failed + 1 }));
+          continue;
+        }
+
         const attempts = (call.attempts || 0) + 1;
         // Checkout de PDV pode receber 400 enquanto a fila ainda está
         // sincronizando rotas/fotos do mesmo horário. Isso NÃO é recusa
