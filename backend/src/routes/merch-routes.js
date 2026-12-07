@@ -3651,6 +3651,8 @@ async function calculateRouteExecutionProgress(routeId, routeBrandId = null) {
       AND mec.category_id IS NOT DISTINCT FROM rpe.category_id
       AND mec.route_brand_id IS NOT DISTINCT FROM rpe.route_brand_id
      WHERE rpe.route_id = $1 ${brandFilter}
+       -- Produto de marca que saiu da rota (marca inativada) não conta.
+       AND (rpe.route_brand_id IS NULL OR rb.id IS NOT NULL)
      GROUP BY rpe.category_id, rpe.route_brand_id, mec.category_before_photo, mec.category_after_photo, mec.completed,
               rb.eff_min_category_photos_after, r.eff_min_category_photos_after,
               bc_rb.min_category_photos_after, bc_route.min_category_photos_after, bc_brand.min_category_photos_after,

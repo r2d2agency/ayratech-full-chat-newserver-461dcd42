@@ -2725,8 +2725,14 @@ export default function PromotorRota() {
             })}
 
             {(() => {
-              const allBrandsCompleted = routeBrands.length > 0 && routeBrands.every((rb: any) => rb.status === 'completed' || (rb.progress_pct || 0) >= 100);
-              if (!allBrandsCompleted) return null;
+              // Mesma conta dos cartões acima: se todos mostram 100%, o botão
+              // aparece. Antes ele dependia só do servidor e sumia com os
+              // cartões em 100% (ex.: foto ainda na fila ou marca que saiu da rota).
+              const brandDone = (rb: any) => rb.status === 'completed' || (rb.progress_pct || 0) >= 100;
+              const looksDone = routeBrands.length > 0 && routeBrands.every((rb: any) =>
+                brandDone(rb) || (brandLocalProgress[rb.id || rb.brand_id] ?? 0) >= 100);
+              if (!looksDone) return null;
+              const allBrandsCompleted = routeBrands.every(brandDone);
               const minDuration = parseInt(route?.min_duration_minutes || "0", 10);
               const checkinAt = route?.checkin_at ? new Date(route.checkin_at) : null;
               const elapsedMinutes = checkinAt ? Math.floor((currentTime.getTime() - checkinAt.getTime()) / 60000) : 0;
@@ -2735,10 +2741,21 @@ export default function PromotorRota() {
                 <div className="pt-2 space-y-1">
                   <Button
                     className="w-full h-12"
-                    onClick={() => {
+                    onClick={async () => {
                       if (!hasMinDurationMet) {
                         toast.error(`Tempo mínimo de permanência não atingido. Faltam ${minDuration - elapsedMinutes} minuto(s).`);
                         return;
+                      }
+                      if (!allBrandsCompleted && isOnline) {
+                        // Confere com o servidor antes de concluir: se ainda faltar
+                        // algo, abre a marca, onde o botão diz exatamente o quê.
+                        const fresh = (await refetch()).data as any;
+                        const pending = (fresh?.route_brands || routeBrands).filter((rb: any) => !brandDone(rb));
+                        if (pending.length) {
+                          toast.error(`Ainda falta concluir: ${pending.map((rb: any) => `${rb.brand_name} (${Math.round(rb.progress_pct || 0)}%)`).join(', ')}. Abrimos a marca: toque em "Concluir Rota" lá dentro para ver o que falta.`, { duration: 10000 });
+                          setActiveBrandId(pending[0].brand_id);
+                          return;
+                        }
                       }
                       setShowCompleteRoute(true);
                     }}
