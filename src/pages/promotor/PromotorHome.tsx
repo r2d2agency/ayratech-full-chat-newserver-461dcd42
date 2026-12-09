@@ -18,7 +18,7 @@ import { PromotorLayout } from "./PromotorLayout";
 import {
   Clock, FileText, Bell, MapPin, Wifi, WifiOff, Navigation, AlertTriangle, CheckCircle2,
   Loader2, ShieldAlert, Timer, ChevronRight, PlayCircle, Package, Store, ScanFace,
-  Download, Check, QrCode, Camera, X
+  Download, Check, QrCode, Camera, X, RefreshCw
 } from "lucide-react";
 import { format } from "date-fns";
 import { formatCalendarDate } from '@/lib/date-utils';
@@ -158,7 +158,10 @@ export default function PromotorHome() {
   const { toast } = useToast();
   const navigate = useNavigate();
   const { isOnline, isSyncing, queueApiCall } = useOfflineSync();
+  // checking = procurando sinal (GPS ligado mas sem leitura ainda, comum dentro de lojas);
+  // off = aparelho informou posição indisponível; denied = permissão negada.
   const [gpsStatus, setGpsStatus] = useState<'checking' | 'active' | 'denied' | 'off'>('checking');
+  const [gpsRetrying, setGpsRetrying] = useState(false);
   const [currentPos, setCurrentPos] = useState<{ lat: number; lng: number; accuracy: number } | null>(null);
   const [punchLoading, setPunchLoading] = useState(false);
   const [overtimeDialog, setOvertimeDialog] = useState(false);
@@ -840,18 +843,45 @@ export default function PromotorHome() {
   }, []);
   */
 
-  useEffect(() => {
-    getPosition().then(
-      (pos) => {
-        setCurrentPos({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy });
-        setGpsStatus('active');
-      },
-      (err) => {
-        console.warn('[GPS] Background check failed:', err);
-        setGpsStatus(/Permissão/.test(err.message) ? 'denied' : 'off');
-      },
-    );
+  // Antes o GPS era verificado uma única vez ao abrir a tela: se o primeiro sinal
+  // demorasse (comum dentro da loja), ficava "GPS Desligado" até reabrir o app,
+  // mesmo com a localização ligada. Agora tenta de novo sozinho, ao voltar para o
+  // app e pelo botão "Tentar novamente".
+  const gpsCheckingRef = useRef(false);
+  const checkGps = useCallback(async () => {
+    if (gpsCheckingRef.current) return;
+    gpsCheckingRef.current = true;
+    setGpsRetrying(true);
+    try {
+      const pos = await getPosition();
+      setCurrentPos({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy });
+      setGpsStatus('active');
+    } catch (err: any) {
+      console.warn('[GPS] Background check failed:', err);
+      const msg = String(err?.message || '');
+      if (/Permissão/.test(msg)) setGpsStatus('denied');
+      else if (/indisponível|não suportado/i.test(msg)) setGpsStatus('off');
+      else setGpsStatus('checking'); // só demorou: segue procurando sinal
+    } finally {
+      gpsCheckingRef.current = false;
+      setGpsRetrying(false);
+    }
   }, []);
+
+  useEffect(() => { checkGps(); }, [checkGps]);
+
+  useEffect(() => {
+    if (gpsStatus === 'active') return;
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') checkGps();
+    }, 15_000);
+    const onVisible = () => { if (document.visibilityState === 'visible') checkGps(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [gpsStatus, checkGps]);
 
   const getNextPunchType = () => {
     // Definimos os tipos padrão
@@ -1181,6 +1211,10 @@ export default function PromotorHome() {
               <Badge variant="outline" className="text-green-600 border-green-300 py-1 px-2 h-7">
                 <Navigation className="h-3 w-3 mr-1" />GPS
               </Badge>
+            ) : gpsStatus === 'checking' ? (
+              <Badge variant="outline" className="text-amber-600 border-amber-300 py-1 px-2 h-7">
+                <Loader2 className="h-3 w-3 mr-1 animate-spin" />Buscando GPS
+              </Badge>
             ) : (
               <Badge variant="destructive" className="py-1 px-2 h-7">
                 <AlertTriangle className="h-3 w-3 mr-1" />GPS {gpsStatus === 'denied' ? 'Negado' : 'Desligado'}
@@ -1195,10 +1229,32 @@ export default function PromotorHome() {
           <Card className="border-destructive bg-destructive/5">
             <CardContent className="p-3 flex items-center gap-3">
               <AlertTriangle className="h-5 w-5 text-destructive flex-shrink-0" />
-              <div>
-                <p className="text-sm font-medium text-destructive">GPS está desligado</p>
-                <p className="text-xs text-muted-foreground">Ative a localização para registrar o ponto</p>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-medium text-destructive">
+                  {gpsStatus === 'denied'
+                    ? 'Permissão de localização negada'
+                    : gpsStatus === 'off'
+                      ? 'GPS está desligado'
+                      : 'Procurando sinal de GPS…'}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {gpsStatus === 'denied'
+                    ? 'Autorize a localização para este app nas configurações do celular'
+                    : gpsStatus === 'off'
+                      ? 'Ative a localização para registrar o ponto'
+                      : 'Dentro da loja pode demorar. Chegue perto da porta ou de uma janela.'}
+                </p>
               </div>
+              <Button
+                size="sm"
+                variant="outline"
+                className="flex-shrink-0"
+                onClick={() => checkGps()}
+                disabled={gpsRetrying}
+              >
+                {gpsRetrying ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+                <span className="ml-1">Tentar novamente</span>
+              </Button>
             </CardContent>
           </Card>
         )}
