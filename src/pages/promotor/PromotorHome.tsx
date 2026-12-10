@@ -154,6 +154,10 @@ export default function PromotorHome() {
   const { data: punchCheckinConfig } = usePunchCheckinConfig();
   const punchGate = evaluatePunchGate(data, punchCheckinConfig);
   const punch = usePromotorPunch();
+  // Uma batida por vez. Toques repetidos ou a biometria confirmando mais de
+  // uma vez disparavam várias batidas iguais antes de a tela atualizar.
+  const punchInFlightRef = useRef(false);
+  const lastPunchRef = useRef<{ type: string; at: number } | null>(null);
   const overtimeReq = usePromotorOvertimeRequest();
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -975,11 +979,18 @@ export default function PromotorHome() {
       setShowFaceVerify(true);
       return;
     }
+    if (punchInFlightRef.current) return;
+    const punchType = getNextPunchType();
+    const last = lastPunchRef.current;
+    if (last && last.type === punchType && Date.now() - last.at < 2 * 60_000) {
+      toast({ title: 'Ponto já registrado', description: `${PUNCH_LABELS[punchType] || punchType} registrado há instantes.` });
+      return;
+    }
+    punchInFlightRef.current = true;
     setPunchLoading(true);
     setPunchGeoError(null);
     try {
       const pdvId = dailyAssignment?.pdv_id || availablePdvs[0]?.id;
-      const punchType = getNextPunchType();
       const punchedAt = new Date().toISOString();
       // Posição do momento da batida; a da abertura da tela pode ser antiga.
       const fresh = await getPosition().catch(() => null);
@@ -1005,6 +1016,7 @@ export default function PromotorHome() {
         });
         await recordLocalAction(queryClient, { type: 'punch', slotKey: localId, timestamp: punchedAt, payload: { punch_type: punchType } });
 
+        lastPunchRef.current = { type: punchType, at: Date.now() };
         toast({ title: 'Ponto salvo no aparelho', description: `${PUNCH_LABELS[punchType]} às ${format(new Date(punchedAt), 'HH:mm')}. Será enviado quando houver internet.` });
       };
 
@@ -1020,6 +1032,7 @@ export default function PromotorHome() {
         if (typeof err?.status === 'number') throw err;
         return await punchOffline();
       }
+      lastPunchRef.current = { type: punchType, at: Date.now() };
       toast({ title: 'Ponto registrado!', description: PUNCH_LABELS[punchType] });
     } catch (err: any) {
       const resp = (err as any)?.response || null;
@@ -1079,6 +1092,7 @@ export default function PromotorHome() {
       toast({ title: 'Erro ao registrar ponto', description: err.message, variant: 'destructive' });
     } finally {
       setPunchLoading(false);
+      punchInFlightRef.current = false;
     }
   };
 

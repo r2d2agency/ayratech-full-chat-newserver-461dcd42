@@ -48,12 +48,21 @@ export function applyActionsToHome(home: any, actions: LocalAction[]): any {
   }
   const punches = [...(home.today_punches || [])];
   const today = saoPauloDate();
+  const DUPLICATE_WINDOW_MS = 2 * 60_000;
   for (const a of actions) {
     if (a.type !== 'punch' || saoPauloDate(new Date(a.timestamp)) !== today) continue;
     if (punches.some((p: any) => p.id === a.slotKey)) continue;
+    const type = a.payload?.punch_type;
+    // A mesma batida repetida em até 2 minutos é uma só: o servidor também
+    // descarta a repetida. Sem isto o app listava "Retorno" 5 vezes.
+    if (punches.some((p: any) => p.punch_type === type
+      && Math.abs(new Date(p.punched_at).getTime() - new Date(a.timestamp).getTime()) <= DUPLICATE_WINDOW_MS)) continue;
+    // Entrada prevista pelo check-in: o servidor só cria se ainda não houver.
+    if (String(a.slotKey || '').startsWith('checkin-') && punches.some((p: any) => p.punch_type === 'entrada')) continue;
     // _local: só existe no aparelho; o RH ainda não vê esta batida.
     punches.push({ id: a.slotKey, punch_type: a.payload?.punch_type, punched_at: a.timestamp, is_offline: true, sync_status: 'pending', _local: true });
   }
+  punches.sort((x: any, y: any) => new Date(x.punched_at).getTime() - new Date(y.punched_at).getTime());
   return { ...home, today_routes: routes, pdv_visits: visits, today_punches: punches, ...summarize(routes) };
 }
 
