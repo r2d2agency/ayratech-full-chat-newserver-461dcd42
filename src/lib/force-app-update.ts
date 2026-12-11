@@ -21,7 +21,14 @@ export async function forceAppUpdate(): Promise<void> {
     const keys = await caches.keys();
     await Promise.all(keys.map((k) => caches.delete(k)));
   }
-  const kept = KEEP_KEYS.map((k) => [k, localStorage.getItem(k)] as const);
+  // Também a marcação de foto DEPOIS ainda na fila: sem ela a categoria
+  // voltaria a pedir a foto até a fila enviar.
+  const keepPrefixes = ['promotor-after-photo:'];
+  const kept: Array<readonly [string, string | null]> = KEEP_KEYS.map((k) => [k, localStorage.getItem(k)] as const);
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (k && keepPrefixes.some((pre) => k.startsWith(pre))) kept.push([k, localStorage.getItem(k)] as const);
+  }
   localStorage.clear();
   for (const [k, v] of kept) if (v != null) localStorage.setItem(k, v);
   setTimeout(() => window.location.reload(), 800);

@@ -23,6 +23,7 @@ import { Progress } from "@/components/ui/progress";
 import { useLiveQuery } from "dexie-react-hooks";
 import { cn } from "@/lib/utils";
 import { formatAppVersion, loadAppVersion, type AppVersion } from "@/lib/app-version";
+import { forceAppUpdate } from "@/lib/force-app-update";
 
 export default function PromotorConfig() {
   const [updating, setUpdating] = useState(false);
@@ -189,28 +190,9 @@ export default function PromotorConfig() {
     setConfirmUpdateOpen(false);
     setUpdating(true);
     try {
-      if ('serviceWorker' in navigator) {
-        const registrations = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(registrations.map(r => r.unregister()));
-      }
-      if ('caches' in window) {
-        const keys = await caches.keys();
-        await Promise.all(keys.map(k => caches.delete(k)));
-      }
-      const token = localStorage.getItem('promotor_token');
-      const emp = localStorage.getItem('promotor_employee');
-      const thm = localStorage.getItem('promotor-theme');
-      const offlineLogins = localStorage.getItem('promotor_offline_logins');
-      const lastEmployee = localStorage.getItem('promotor_last_employee_id');
-      localStorage.clear();
-      if (token) localStorage.setItem('promotor_token', token);
-      if (emp) localStorage.setItem('promotor_employee', emp);
-      if (thm) localStorage.setItem('promotor-theme', thm);
-      if (offlineLogins) localStorage.setItem('promotor_offline_logins', offlineLogins);
-      if (lastEmployee) localStorage.setItem('promotor_last_employee_id', lastEmployee);
-      // IMPORTANTE: não apagamos IndexedDB (AyraOfflineDB) — fotos pendentes ficam preservadas.
+      // Mesma troca de versão do aviso da tela inicial: mantém login e fila.
       toast({ title: '✅ Sistema atualizado!', description: 'Recarregando...' });
-      setTimeout(() => window.location.reload(), 1000);
+      await forceAppUpdate();
     } catch (err: any) {
       toast({ title: 'Erro ao atualizar', description: err.message, variant: 'destructive' });
       setUpdating(false);
