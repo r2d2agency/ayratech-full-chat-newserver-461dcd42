@@ -2,8 +2,22 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react-swc";
 import path from "path";
 import { VitePWA } from "vite-plugin-pwa";
+import { readFileSync } from "node:fs";
+
+// Hora da build gravada no app (o prebuild gera public/version.json antes).
+// O aviso de atualização compara com o version.json publicado no servidor.
+const buildTime = (() => {
+  try {
+    return JSON.parse(readFileSync(path.resolve(__dirname, "public/version.json"), "utf8")).buildTime || new Date().toISOString();
+  } catch {
+    return new Date().toISOString();
+  }
+})();
 
 export default defineConfig(() => ({
+  define: {
+    __APP_BUILD_TIME__: JSON.stringify(buildTime),
+  },
   server: {
     host: "::",
     port: 8080,

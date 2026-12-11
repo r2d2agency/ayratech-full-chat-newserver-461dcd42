@@ -29,6 +29,7 @@ import { api } from "@/lib/api";
 import { db } from "@/lib/offline-db";
 import { useLiveQuery } from "dexie-react-hooks";
 import { getPosition, getPositionNear } from "@/lib/get-position";
+import { AppUpdateNotice } from "@/components/promotor/AppUpdateNotice";
 import { recordLocalAction } from "@/lib/offline-actions";
 import { applyActionsToRoute, type LocalAction } from "@/lib/offline-overlay";
 import { preloadPromotorRoutes } from "@/lib/offline-preload";
@@ -1217,6 +1218,7 @@ export default function PromotorHome() {
         </DialogContent>
       </Dialog>
       <div className="space-y-4 p-4 max-w-lg mx-auto">
+        <AppUpdateNotice />
         {/* Status bar */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 flex-wrap">
