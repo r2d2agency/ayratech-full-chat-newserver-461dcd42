@@ -53,6 +53,39 @@ export const canWorkRoute = (alias, param) => `(${alias}.promoter_id = ${param} 
   SELECT 1 FROM route_person_assignments rpa_w
    WHERE rpa_w.route_id = ${alias}.id AND rpa_w.employee_id = ${param} AND COALESCE(rpa_w.active, true) = true))`;
 
+/** SQL: o promotor `param` trabalhou na rota (qualquer registro feito por ele). */
+export const workedOnRoute = (alias, param) => `EXISTS (
+  SELECT 1 FROM route_execution_logs rel_w
+   WHERE rel_w.route_id = ${alias}.id AND rel_w.performed_by = ${param})`;
+
+/** SQL: quem concluiu a rota (quem fez o check-in pode ter ido embora antes). */
+export const routeFinisher = (alias) => `COALESCE((
+  SELECT rel_f.performed_by FROM route_execution_logs rel_f
+   WHERE rel_f.route_id = ${alias}.id AND rel_f.action = 'route_completed' AND rel_f.performed_by IS NOT NULL
+   ORDER BY rel_f.created_at DESC LIMIT 1), ${routeExecutor(alias)})`;
+
+/**
+ * Visitas ABERTAS de colegas neste PDV/horário, ligadas a rotas em que o
+ * promotor também trabalhou. É o caso "A abriu a loja e foi embora; B ficou e
+ * terminou": quem ficou fecha a loja.
+ */
+export async function openTeammateVisits({ employeeId, pdvId, date, slotKey }) {
+  const r = await query(
+    `SELECT v.id, v.promoter_id,
+            (SELECT COUNT(*)::int FROM merch_routes o
+              WHERE ${routeExecutor('o')} = v.promoter_id AND o.pdv_id = v.pdv_id AND o.visit_date = v.visit_date
+                AND o.status IN ('scheduled','confirmed','in_progress')
+                AND COALESCE(o.window_start, o.scheduled_time, '00:00'::time) = v.slot_time) AS open_routes
+       FROM pdv_visits v
+      WHERE v.promoter_id <> $1 AND v.pdv_id = $2 AND v.visit_date = $3 AND v.slot_time = $4::time
+        AND v.checkin_at IS NOT NULL AND v.checkout_at IS NULL
+        AND EXISTS (SELECT 1 FROM pdv_visit_routes pvr JOIN merch_routes r ON r.id = pvr.route_id
+                     WHERE pvr.visit_id = v.id AND ${canWorkRoute('r', '$1')} AND ${workedOnRoute('r', '$1')})`,
+    [employeeId, pdvId, date, slotKey]
+  );
+  return r.rows;
+}
+
 /**
  * SQL: a rota ainda depende do promotor `param` para o checkout da loja.
  * Rota iniciada por outra pessoa não prende a saída dele.

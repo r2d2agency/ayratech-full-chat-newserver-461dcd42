@@ -22,7 +22,7 @@ export function applyActionsToRoute(route: any, actions: LocalAction[]): any {
   }
   for (const a of actions) {
     if (a.type === 'route_completed' && String(a.routeId) === String(route.id)) {
-      next = { ...next, status: 'completed', completed_at: next.completed_at || a.timestamp, progress_pct: 100 };
+      next = { ...next, status: 'completed', completed_at: next.completed_at || a.timestamp, progress_pct: 100, executed_by_other: false };
     }
   }
   return next;
@@ -45,6 +45,10 @@ export function applyActionsToHome(home: any, actions: LocalAction[]): any {
     if (a.type !== 'pdv_checkout') continue;
     const i = find(a);
     if (i >= 0) visits[i] = { ...visits[i], checkout_at: visits[i].checkout_at || a.timestamp, status: 'completed' };
+    // Loja aberta por um colega: este aparelho não tem a visita, só o checkout.
+    else if (routes.some((r: any) => String(r.pdv_id) === String(a.pdvId) && routeSlotKey(r) === String(a.slotKey || '00:00').slice(0, 5))) {
+      visits.push({ id: `local-checkout-${a.pdvId}`, pdv_id: a.pdvId, slot_time: a.slotKey, slot_key: a.slotKey, checkin_at: null, checkout_at: a.timestamp, status: 'completed' });
+    }
   }
   const punches = [...(home.today_punches || [])];
   const today = saoPauloDate();

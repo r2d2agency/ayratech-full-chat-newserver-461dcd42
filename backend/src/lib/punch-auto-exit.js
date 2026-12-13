@@ -13,7 +13,7 @@ import { query } from '../db.js';
 import { logWarn, logInfo } from '../logger.js';
 import { resolveDaySchedule, normalizeDow } from './work-schedule.js';
 import { PUNCH_ON_CHECKIN_SETTING_KEY } from './punch-on-checkin-config.js';
-import { ensureRouteExecutorColumn, routeExecutor } from './route-executor.js';
+import { ensureRouteExecutorColumn, routeExecutor, routeFinisher } from './route-executor.js';
 
 const EXCLUDED_TYPES = ['pj', 'freelance', 'freelancer'];
 
@@ -180,7 +180,7 @@ export async function runPunchAutoExit() {
         const lastCheckout = await query(
           `SELECT checkout_at AS at, checkout_latitude AS lat, checkout_longitude AS lng, pdv_id
              FROM merch_routes r
-            WHERE ${routeExecutor('r')} = $1
+            WHERE ${routeFinisher('r')} = $1
               AND visit_date = (NOW() AT TIME ZONE 'America/Sao_Paulo')::date
               AND checkout_at IS NOT NULL
             ORDER BY checkout_at DESC LIMIT 1`,
@@ -191,7 +191,7 @@ export async function runPunchAutoExit() {
           `SELECT rp.captured_at AS at, rp.latitude AS lat, rp.longitude AS lng, r.pdv_id
              FROM route_photos rp
              JOIN merch_routes r ON r.id = rp.route_id
-            WHERE ${routeExecutor('r')} = $1
+            WHERE COALESCE(rp.uploaded_by, ${routeExecutor('r')}) = $1
               AND r.visit_date = (NOW() AT TIME ZONE 'America/Sao_Paulo')::date
             ORDER BY rp.captured_at DESC LIMIT 1`,
           [emp.id]

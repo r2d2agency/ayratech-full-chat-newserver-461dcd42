@@ -22,7 +22,7 @@ import {
 import {
   PUNCH_ON_CHECKIN_SETTING_KEY, PUNCH_ON_CHECKIN_DEFAULTS, readPunchOnCheckinConfig,
 } from '../lib/punch-on-checkin-config.js';
-import { ensureRouteExecutorColumn, routeExecutorReady, routeExecutor, canWorkRoute, routeIsMine } from '../lib/route-executor.js';
+import { ensureRouteExecutorColumn, routeExecutorReady, routeExecutor, canWorkRoute, routeIsMine, openTeammateVisits } from '../lib/route-executor.js';
 
 
 const router = express.Router();
@@ -5800,6 +5800,38 @@ router.post('/promotor/pdv-checkout', promotorAuth, async (req, res) => {
         [req.employeeId, pdv_id, latitude, longitude, photo_url, notes, todayStr, slotKey, offlineAt]
       );
 
+      // O colega abriu a loja e foi embora: quem ficou e terminou fecha a
+      // visita dele. Só quando não sobrou rota aberta do colega.
+      let teammates = [];
+      try {
+        teammates = await openTeammateVisits({ employeeId: req.employeeId, pdvId: pdv_id, date: todayStr, slotKey });
+      } catch (e) { if (e.code !== '42P01') throw e; }
+      const stillOpen = teammates.reduce((n, v) => n + Number(v.open_routes || 0), 0);
+      if (!result.rows.length && stillOpen > 0) {
+        return res.status(400).json({
+          error: 'Ainda existem rotas pendentes neste horário neste PDV para hoje. Conclua todas as rotas antes de fazer o checkout.',
+          remaining: stillOpen,
+          slot_key: slotKey,
+        });
+      }
+      for (const v of teammates.filter((x) => Number(x.open_routes || 0) === 0)) {
+        const closed = await query(
+          `UPDATE pdv_visits SET checkout_at=COALESCE($7::timestamptz, NOW()), checkout_latitude=$2, checkout_longitude=$3,
+           checkout_photo_url=$4, status='completed', notes=COALESCE($5, notes), updated_at=NOW()
+           WHERE id=$1 AND checkout_at IS NULL AND promoter_id <> $6 RETURNING *`,
+          [v.id, latitude, longitude, photo_url, notes, req.employeeId, offlineAt]
+        );
+        if (!closed.rows.length) continue;
+        if (!result.rows.length) result.rows.push(closed.rows[0]); // segue o registro normal abaixo
+        else {
+          await query(
+            `INSERT INTO pdv_visit_timeline (visit_id, event_type, event_data, performed_by)
+             VALUES ($1,'pdv_checkout',$2,$3)`,
+            [v.id, JSON.stringify({ latitude, longitude, has_photo: !!photo_url, slot_key: slotKey }), req.employeeId]
+          );
+        }
+      }
+
       if (result.rows.length) {
         // Timeline: PDV checkout
         await query(
@@ -5850,7 +5882,7 @@ router.post('/promotor/pdv-checkout/photo', promotorAuth, async (req, res) => {
 
     // Sem slot explícito, anexa à visita mais recente do PDV (a última
     // encerrada). Nunca a todas: a foto de saída pertence a um slot só.
-    const result = await query(
+    let result = await query(
       `UPDATE pdv_visits SET checkout_photo_url=$4, updated_at=NOW()
        WHERE id = (
          SELECT id FROM pdv_visits
@@ -5861,6 +5893,21 @@ router.post('/promotor/pdv-checkout/photo', promotorAuth, async (req, res) => {
        RETURNING id`,
       [req.employeeId, pdv_id, todayStr, photo_url, normalizeTimeToHHMM(slot_time)]
     );
+    if (!result.rows.length) {
+      // Loja aberta por um colega e fechada por este promotor.
+      result = await query(
+        `UPDATE pdv_visits SET checkout_photo_url=$4, updated_at=NOW()
+         WHERE id = (
+           SELECT v.id FROM pdv_visits v
+           WHERE v.pdv_id=$2 AND v.visit_date=$3 AND ($5::time IS NULL OR v.slot_time = $5::time)
+             AND EXISTS (SELECT 1 FROM pdv_visit_timeline t
+                          WHERE t.visit_id = v.id AND t.event_type = 'pdv_checkout' AND t.performed_by = $1)
+           ORDER BY v.checkout_at DESC NULLS LAST LIMIT 1
+         )
+         RETURNING id`,
+        [req.employeeId, pdv_id, todayStr, photo_url, normalizeTimeToHHMM(slot_time)]
+      );
+    }
     if (!result.rows.length) {
       return res.json({ ok: true, message: 'Checkout do PDV não encontrado para hoje — foto não anexada' });
     }

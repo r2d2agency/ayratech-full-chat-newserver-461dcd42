@@ -1793,7 +1793,7 @@ export default function PromotorRota() {
     qc.setQueryData(['promotor-home'], (old: any) => {
       if (!old) return old;
       const todayRoutes = (old.today_routes || []).map((r: any) =>
-        r.id === id ? { ...r, status: 'completed', checkout_at: r.checkout_at || null, progress_pct: 100 } : r
+        r.id === id ? { ...r, status: 'completed', checkout_at: r.checkout_at || null, progress_pct: 100, executed_by_other: false } : r
       );
       // Não fecha pdv_visits: ainda falta o checkout da loja (com foto).
       return { ...old, todayRoutes, today_routes: todayRoutes };
@@ -1887,6 +1887,10 @@ export default function PromotorRota() {
             ? { ...v, checkout_at: nowIso, status: 'completed' }
             : v
         );
+        // Loja aberta por um colega: aqui só existe o checkout.
+        if (!pdvVisits.some((v: any) => v.pdv_id === route.pdv_id && visitSlotKey(v) === slotKey)) {
+          pdvVisits.push({ id: `local-checkout-${route.pdv_id}`, pdv_id: route.pdv_id, slot_time: slotKey, slot_key: slotKey, checkin_at: null, checkout_at: nowIso, status: 'completed' });
+        }
         return { ...old, pdv_visits: pdvVisits };
       });
       await persistOfflineAction({

@@ -16,7 +16,7 @@ import { DEFAULT_ENTRY, DEFAULT_EXIT, formatHHMM } from '../lib/time-calc.js';
 import { routeSlotKey, describeRouteWindow, computeRouteWindow, instantToSaoPauloMinutes, normalizeTimeToHHMM, NO_SLOT } from '../lib/route-time-window.js';
 import { readCheckinWindowConfig } from '../lib/checkin-window-config.js';
 import { resolveOfflineInstant } from '../lib/offline-instant.js';
-import { canWorkRoute } from '../lib/route-executor.js';
+import { canWorkRoute, workedOnRoute } from '../lib/route-executor.js';
 
 const hhmmOf = (minutes) => (minutes == null ? null : formatHHMM(minutes));
 
@@ -515,6 +515,30 @@ router.get('/home', authenticatePromotor, async (req, res) => {
       pdvVisits = visitRes.rows;
     } catch { /* table may not exist */ }
 
+    // Rotas abertas por um colega: em quais este promotor também trabalhou, e
+    // quais lojas já foram fechadas (por qualquer um dos dois).
+    const workedRouteIds = new Set();
+    const startedByOther = todayRoutes.filter((r) => r.checkin_at && String(r.executor_id || r.promoter_id) !== String(empId));
+    if (startedByOther.length) {
+      const otherIds = startedByOther.map((r) => r.id);
+      const worked = await safeQuery(
+        `SELECT r.id FROM merch_routes r WHERE r.id = ANY($2::uuid[]) AND ${workedOnRoute('r', '$1')}`,
+        [empId, otherIds]
+      );
+      for (const r of worked.rows) workedRouteIds.add(String(r.id));
+      const closed = await safeQuery(
+        `SELECT DISTINCT v.* FROM pdv_visits v JOIN pdv_visit_routes pvr ON pvr.visit_id = v.id
+          WHERE pvr.route_id = ANY($2::uuid[]) AND v.promoter_id <> $1 AND v.checkout_at IS NOT NULL`,
+        [empId, otherIds]
+      );
+      for (const v of closed.rows) {
+        // A visita própria manda: só completa quando ele não tem uma.
+        const own = pdvVisits.some((o) => String(o.pdv_id) === String(v.pdv_id)
+          && normalizeTimeToHHMM(o.slot_time) === normalizeTimeToHHMM(v.slot_time));
+        if (!own) pdvVisits.push({ ...v, by_teammate: true });
+      }
+    }
+
     // ===== SLOT / JANELA DE HORÁRIO =====
     // Um promotor pode ter duas rotas no MESMO PDV no mesmo dia (07:00 e
     // 13:00). Cada horário é um "slot" com check-in e checkout próprios.
@@ -528,9 +552,11 @@ router.get('/home', authenticatePromotor, async (req, res) => {
     const checkinWindowConfig = await readCheckinWindowConfig(orgRow.rows[0]?.organization_id || null);
     for (const r of todayRoutes) {
       r.slot_key = routeSlotKey(r);
-      // Outra pessoa abriu esta rota (o apoio no lugar do titular, ou o
-      // contrário): o checkout da loja é dela, não de quem está vendo.
-      r.executed_by_other = !!r.checkin_at && String(r.executor_id || r.promoter_id) !== String(empId);
+      // Outra pessoa abriu esta rota e quem está vendo não trabalhou nela: o
+      // checkout da loja não é dele. Se trabalhou (o colega foi embora e ele
+      // terminou), o app oferece o checkout normalmente.
+      r.executed_by_other = !!r.checkin_at && String(r.executor_id || r.promoter_id) !== String(empId)
+        && !workedRouteIds.has(String(r.id));
       r.time_window = describeRouteWindow(r, { toleranceMin: checkinWindowConfig.tolerance_minutes });
       // `enforced` diz ao app se a organização está aplicando a regra — com a
       // opção desligada o app não deve avisar nada ao promotor.
@@ -902,7 +928,7 @@ router.post('/punch', authenticatePromotor, async (req, res) => {
           [req.employeeId, today]
         );
         const routeCheckins = await query(
-          `SELECT COUNT(*) as cnt FROM merch_routes WHERE promoter_id = $1 AND visit_date = $2 AND status = 'in_progress' AND checkin_at IS NOT NULL`,
+          `SELECT COUNT(*) as cnt FROM merch_routes r WHERE ${canWorkRoute('r', '$1')} AND r.visit_date = $2 AND r.status = 'in_progress' AND r.checkin_at IS NOT NULL`,
           [req.employeeId, today]
         );
         const visitCount = parseInt(visitCheckins.rows[0]?.cnt || 0);
