@@ -1,3 +1,4 @@
+import { routePersonLabel } from "@/lib/route-executor";
 import { useState, useMemo } from "react";
 import { MainLayout } from "@/components/layout/MainLayout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -103,7 +104,7 @@ export default function MerchExecucao() {
     return (liveRoutesAll as any[]).filter((r: any) => {
       if (statusFilter && r.status !== statusFilter) return false;
       if (!s) return true;
-      return [r.promoter_name, r.pdv_name, r.pdv_city, r.pdv_state, r.brand_name, r.checklist_name]
+      return [r.promoter_name, r.executor_name, r.pdv_name, r.pdv_city, r.pdv_state, r.brand_name, r.checklist_name]
         .some((v: any) => v && String(v).toLowerCase().includes(s));
     });
   }, [liveRoutesAll, searchTerm, statusFilter]);
@@ -320,7 +321,7 @@ export default function MerchExecucao() {
                         <div>
                           <div className="font-semibold text-sm">{r.pdv_name}</div>
                           <div className="text-xs text-muted-foreground flex items-center gap-2">
-                            <span className="flex items-center gap-1"><User className="h-3 w-3" />{r.promoter_name}</span>
+                            <span className="flex items-center gap-1"><User className="h-3 w-3" />{routePersonLabel(r)}</span>
                             <span>•</span>
                             {r.is_multi_brand ? (
                               <span className="flex items-center gap-1">🏷️ {r.route_brands?.length || 0} marcas</span>
@@ -382,7 +383,7 @@ export default function MerchExecucao() {
                     <CardContent className="p-3 flex items-center justify-between">
                       <div>
                         <div className="font-semibold text-sm">{r.pdv_name}</div>
-                        <div className="text-xs text-muted-foreground">{r.promoter_name} • {r.brand_name}{r.visit_date ? ` • ${new Date(`${String(r.visit_date).slice(0, 10)}T12:00:00`).toLocaleDateString('pt-BR')}` : ''}</div>
+                        <div className="text-xs text-muted-foreground">{routePersonLabel(r)} • {r.brand_name}{r.visit_date ? ` • ${new Date(`${String(r.visit_date).slice(0, 10)}T12:00:00`).toLocaleDateString('pt-BR')}` : ''}</div>
                         <div className="text-[10px] text-muted-foreground mt-0.5">
                           {r.completed_products || 0}/{r.total_products || 0} produtos
                           {r.completed_at && ` • Concluída ${new Date(r.completed_at).toLocaleDateString('pt-BR')} ${new Date(r.completed_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`}
@@ -405,7 +406,7 @@ export default function MerchExecucao() {
                     <CardContent className="p-3 flex items-center justify-between">
                       <div>
                         <div className="font-semibold text-sm">{r.pdv_name}</div>
-                        <div className="text-xs text-muted-foreground">{r.promoter_name} • {r.brand_name}{r.visit_date ? ` • ${new Date(`${String(r.visit_date).slice(0, 10)}T12:00:00`).toLocaleDateString('pt-BR')}` : ''}</div>
+                        <div className="text-xs text-muted-foreground">{routePersonLabel(r)} • {r.brand_name}{r.visit_date ? ` • ${new Date(`${String(r.visit_date).slice(0, 10)}T12:00:00`).toLocaleDateString('pt-BR')}` : ''}</div>
                         <div className="text-[10px] text-muted-foreground mt-0.5">
                           {r.not_done_reason && `Motivo: ${r.not_done_reason}`}
                           {!r.not_done_reason && (r.justification || r.reason || r.not_done_justification) && `Motivo: ${r.justification || r.reason || r.not_done_justification}`}
@@ -427,7 +428,7 @@ export default function MerchExecucao() {
                       <div>
                         <div className="font-semibold text-sm">{r.pdv_name}</div>
                         <div className="text-xs text-muted-foreground">
-                          {r.scheduled_time?.slice(0, 5)} • {r.promoter_name} • {r.brand_name}{r.visit_date ? ` • ${new Date(`${String(r.visit_date).slice(0, 10)}T12:00:00`).toLocaleDateString('pt-BR')}` : ''}
+                          {r.scheduled_time?.slice(0, 5)} • {routePersonLabel(r)} • {r.brand_name}{r.visit_date ? ` • ${new Date(`${String(r.visit_date).slice(0, 10)}T12:00:00`).toLocaleDateString('pt-BR')}` : ''}
                         </div>
                       </div>
                       <Badge variant="secondary">{r.scheduled_time?.slice(0, 5) || 'S/ horário'}</Badge>
@@ -561,7 +562,7 @@ export default function MerchExecucao() {
                   )}
                   <div>
                     <div className="text-[10px] text-muted-foreground uppercase font-bold">Promotor</div>
-                    <div className="font-medium flex items-center gap-1"><User className="h-3.5 w-3.5" /> {viewRoute.promoter_name}</div>
+                    <div className="font-medium flex items-center gap-1"><User className="h-3.5 w-3.5" /> {routePersonLabel(viewRoute)}</div>
                   </div>
                   {viewRoute.supervisor_name && (
                     <div>
@@ -692,7 +693,7 @@ export default function MerchExecucao() {
                               src={resolveMediaUrl(viewRoute.checkin_photo)!} 
                               alt="Check-in" 
                               className="w-full h-full object-cover cursor-pointer" 
-                              onClick={() => setViewPhoto({ id: `${viewRoute.id}-checkin`, photo_url: viewRoute.checkin_photo, photo_type: 'checkin', pdv_name: viewRoute.pdv_name, promoter_name: viewRoute.promoter_name, captured_at: viewRoute.checkin_at })} 
+                              onClick={() => setViewPhoto({ id: `${viewRoute.id}-checkin`, photo_url: viewRoute.checkin_photo, photo_type: 'checkin', pdv_name: viewRoute.pdv_name, promoter_name: viewRoute.executor_name || viewRoute.promoter_name, captured_at: viewRoute.checkin_at })} 
                               onError={(e) => {
                                 (e.target as HTMLImageElement).style.display = 'none';
                                 const parent = (e.target as HTMLImageElement).parentElement;
@@ -722,7 +723,7 @@ export default function MerchExecucao() {
                               src={resolveMediaUrl(viewRoute.checkout_photo)!} 
                               alt="Check-out" 
                               className="w-full h-full object-cover cursor-pointer" 
-                              onClick={() => setViewPhoto({ id: `${viewRoute.id}-checkout`, photo_url: viewRoute.checkout_photo, photo_type: 'checkout', pdv_name: viewRoute.pdv_name, promoter_name: viewRoute.promoter_name, captured_at: viewRoute.checkout_at })} 
+                              onClick={() => setViewPhoto({ id: `${viewRoute.id}-checkout`, photo_url: viewRoute.checkout_photo, photo_type: 'checkout', pdv_name: viewRoute.pdv_name, promoter_name: viewRoute.executor_name || viewRoute.promoter_name, captured_at: viewRoute.checkout_at })} 
                               onError={(e) => {
                                 (e.target as HTMLImageElement).style.display = 'none';
                                 const parent = (e.target as HTMLImageElement).parentElement;
@@ -786,7 +787,7 @@ export default function MerchExecucao() {
                               ...photo,
                               pdv_name: viewRoute.pdv_name,
                               brand_name: photo.brand_name || viewRoute.brand_name,
-                              promoter_name: viewRoute.promoter_name,
+                              promoter_name: viewRoute.executor_name || viewRoute.promoter_name,
                             })}
                           />
                           {photo.category_name && (
@@ -1031,7 +1032,7 @@ export default function MerchExecucao() {
                       brandName: viewRoute.is_multi_brand
                         ? (viewRoute.route_brands?.find((rb: any) => rb.id === contingencyBrandId)?.brand_name || 'Multi-marca')
                         : viewRoute.brand_name,
-                      promotorName: viewRoute.promoter_name,
+                      promotorName: viewRoute.executor_name || viewRoute.promoter_name,
                       photoType: `Contingência (${contingencyPhotoType})`,
                     }}
                     buttonLabel="Selecionar arquivo e validar"
@@ -1067,7 +1068,7 @@ export default function MerchExecucao() {
                       const stampedFile = await stampWatermarkOnFile(file, {
                         pdvName: viewRoute.pdv_name,
                         brandName,
-                        promotorName: viewRoute.promoter_name,
+                        promotorName: viewRoute.executor_name || viewRoute.promoter_name,
                         categoryName,
                         photoType: `Contingência (${contingencyPhotoType})`,
                       }, new Date(contingencyCapturedAt));

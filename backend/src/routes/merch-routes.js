@@ -22,9 +22,11 @@ import {
 import {
   PUNCH_ON_CHECKIN_SETTING_KEY, PUNCH_ON_CHECKIN_DEFAULTS, readPunchOnCheckinConfig,
 } from '../lib/punch-on-checkin-config.js';
+import { ensureRouteExecutorColumn, routeExecutorReady, routeExecutor, canWorkRoute, routeIsMine } from '../lib/route-executor.js';
 
 
 const router = express.Router();
+router.use(routeExecutorReady);
 router.use((req, res, next) => {
   // Public/tolerant endpoints (handle their own auth)
   if (req.method === 'GET' && (req.path === '/photo-quality-config' || req.path === '/checkin-window-config' || req.path === '/punch-on-checkin-config')) return next();
@@ -509,7 +511,7 @@ router.get('/routes', async (req, res) => {
                ) pc ON true`
       : '';
 
-    let sql = `SELECT r.*, e.full_name as promoter_name, p.name as pdv_name, p.city as pdv_city, b.name as brand_name,
+    let sql = `SELECT r.*, e.full_name as promoter_name, ex.full_name as executor_name, p.name as pdv_name, p.city as pdv_city, b.name as brand_name,
                sv.full_name as supervisor_name, bc.name as checklist_name,
                r.checkin_at, r.checkout_at, r.completed_at, COALESCE(r.progress_pct, 0) as progress_pct,
                r.${checkinCol} as checkin_photo,
@@ -517,6 +519,7 @@ router.get('/routes', async (req, res) => {
                 ${productCountSelect}
                FROM merch_routes r
                LEFT JOIN employees e ON e.id = r.promoter_id
+               LEFT JOIN employees ex ON ex.id = r.executor_id
                LEFT JOIN pdvs p ON p.id = r.pdv_id
                LEFT JOIN merch_brands b ON b.id = r.brand_id
                LEFT JOIN employees sv ON sv.id = r.supervisor_id
@@ -526,7 +529,7 @@ router.get('/routes', async (req, res) => {
     const params = [orgId];
     let idx = 2;
 
-    if (promoter_id) { sql += ` AND r.promoter_id = $${idx++}`; params.push(promoter_id); }
+    if (promoter_id) { sql += ` AND (r.promoter_id = $${idx} OR r.executor_id = $${idx})`; idx++; params.push(promoter_id); }
     if (brand_id) { sql += ` AND r.brand_id = $${idx++}`; params.push(brand_id); }
     if (pdv_id) { sql += ` AND r.pdv_id = $${idx++}`; params.push(pdv_id); }
     if (status) { sql += ` AND r.status = $${idx++}`; params.push(status); }
@@ -1974,7 +1977,8 @@ router.post('/routes/transfer-promoter', async (req, res) => {
 
     // Transfere de fato
     const upd = await query(
-      `UPDATE merch_routes SET promoter_id = $2, updated_at = NOW()
+      `UPDATE merch_routes SET promoter_id = $2, updated_at = NOW(),
+              executor_id = CASE WHEN status = 'completed' THEN executor_id END
         WHERE id = ANY($1::uuid[])`,
       [targetIds, to_promoter_id]
     );
@@ -2241,11 +2245,12 @@ router.get('/routes/:id', authenticate, async (req, res) => {
       logWarn('routes.detail.reconcile_failed', metaErr);
     }
     const route = await query(
-      `SELECT r.*, e.full_name as promoter_name, p.name as pdv_name, b.name as brand_name,
+      `SELECT r.*, e.full_name as promoter_name, ex.full_name as executor_name, p.name as pdv_name, b.name as brand_name,
        sv.full_name as supervisor_name,
        p.latitude as pdv_lat, p.longitude as pdv_lng, p.address as pdv_address, p.city as pdv_city
        FROM merch_routes r
        LEFT JOIN employees e ON e.id = r.promoter_id
+       LEFT JOIN employees ex ON ex.id = r.executor_id
        LEFT JOIN employees sv ON sv.id = r.supervisor_id
        LEFT JOIN pdvs p ON p.id = r.pdv_id
        LEFT JOIN merch_brands b ON b.id = r.brand_id
@@ -2376,7 +2381,7 @@ router.get('/routes/live', async (req, res) => {
       : `'[]'::json`;
 
     const result = await query(
-      `SELECT r.*, e.full_name as promoter_name, p.name as pdv_name, p.city as pdv_city, p.client_name as pdv_client, b.name as brand_name,
+      `SELECT r.*, e.full_name as promoter_name, ex.full_name as executor_name, p.name as pdv_name, p.city as pdv_city, p.client_name as pdv_client, b.name as brand_name,
               COALESCE(bc.name,'') as checklist_name,
               r.checkin_at, r.checkout_at, r.completed_at, COALESCE(r.progress_pct, 0) as progress_pct,
               r.${checkinPhotoColumn} as checkin_photo,
@@ -2386,6 +2391,7 @@ router.get('/routes/live', async (req, res) => {
               ${categoryProgressSql} as category_progress
        FROM merch_routes r
        LEFT JOIN employees e ON e.id = r.promoter_id
+       LEFT JOIN employees ex ON ex.id = r.executor_id
        LEFT JOIN pdvs p ON p.id = r.pdv_id
        LEFT JOIN ${brandTable} b ON b.id = r.brand_id
        LEFT JOIN brand_checklists bc ON bc.id = r.checklist_id
@@ -2755,7 +2761,20 @@ router.post('/routes/:id/assign-promoter', authenticate, async (req, res) => {
          VALUES ($1,'promoter_id',$2,$3,$4,'supervisor','web',$5,$6)`,
         [req.params.id, old.promoter_id, employee_id, req.userId, reason, old.status === 'completed']
       );
-      await query('UPDATE merch_routes SET promoter_id=$2, updated_at=NOW() WHERE id=$1', [req.params.id, employee_id]);
+      await query(
+        `UPDATE merch_routes SET promoter_id=$2, updated_at=NOW(),
+                executor_id = CASE WHEN status = 'completed' THEN executor_id END
+          WHERE id=$1`,
+        [req.params.id, employee_id]
+      );
+      // Quem foi substituído deixa de ver a rota no app.
+      if (old.promoter_id && old.promoter_id !== employee_id) {
+        await query(
+          `UPDATE route_person_assignments SET active=false, removed_at=NOW(), reason=$3
+            WHERE route_id=$1 AND employee_id=$2 AND active=true`,
+          [req.params.id, old.promoter_id, reason || 'Substituído na rota']
+        );
+      }
     }
 
     // Add to route_person_assignments
@@ -2902,7 +2921,7 @@ router.get('/photo-book', authenticate, async (req, res) => {
       WHERE lpb.organization_id=$1
       UNION ALL
       SELECT rp.id, r.organization_id, r.brand_id, r.pdv_id, rp.route_id, rp.category_id, rp.product_id,
-             rp.photo_type, rp.photo_url, r.promoter_id, COALESCE(rp.captured_at, rp.created_at) as captured_at, rp.upload_source,
+             rp.photo_type, rp.photo_url, ${routeExecutor('r')} as promoter_id, COALESCE(rp.captured_at, rp.created_at) as captured_at, rp.upload_source,
              COALESCE(rp.rotation,0) as rotation,
              e2.full_name as promoter_name, e2.supervisor_id as supervisor_id,
              sv2.full_name as supervisor_name,
@@ -2912,7 +2931,7 @@ router.get('/photo-book', authenticate, async (req, res) => {
              (SELECT rd.name FROM merch_rede_pdvs rp_ JOIN merch_redes rd ON rd.id=rp_.rede_id WHERE rp_.pdv_id=r.pdv_id LIMIT 1) as rede_name
       FROM route_photos rp
       JOIN merch_routes r ON r.id=rp.route_id
-      LEFT JOIN employees e2 ON e2.id=r.promoter_id
+      LEFT JOIN employees e2 ON e2.id=${routeExecutor('r')}
       LEFT JOIN employees sv2 ON sv2.id=e2.supervisor_id
       LEFT JOIN merch_categories pc2 ON pc2.id=rp.category_id
       LEFT JOIN merch_products pr2 ON pr2.id=rp.product_id
@@ -3250,7 +3269,7 @@ router.get('/photo-book/public/:token', async (req, res) => {
           LEFT JOIN merch_categories pc2 ON pc2.id=rp.category_id
           LEFT JOIN pdvs p2 ON p2.id=r.pdv_id
           LEFT JOIN merch_brands b2 ON b2.id=r.brand_id
-          LEFT JOIN employees e2 ON e2.id=r.promoter_id
+          LEFT JOIN employees e2 ON e2.id=${routeExecutor('r')}
           WHERE rp.id IN (${placeholders})
         ) combined
       `, [...photoIds, ...photoIds]);
@@ -3281,7 +3300,7 @@ router.get('/photo-book/public/:token', async (req, res) => {
           LEFT JOIN merch_categories pc2 ON pc2.id=rp.category_id
           LEFT JOIN pdvs p2 ON p2.id=r.pdv_id
           LEFT JOIN merch_brands b2 ON b2.id=r.brand_id
-          LEFT JOIN employees e2 ON e2.id=r.promoter_id
+          LEFT JOIN employees e2 ON e2.id=${routeExecutor('r')}
           WHERE rp.id IN (${placeholders})`, photoIds);
         photosRows = [...photosRows, ...r2.rows];
       } catch(_) {}
@@ -3894,9 +3913,9 @@ async function requireRouteCheckin(req, res, routeId) {
   if (route.checkin_at || route.status === 'completed') {
     return route;
   }
-  // Promotor de APOIO (route_person_assignments) não tem check-in próprio: a
-  // visita do PDV é a do titular. A guarda não se aplica a ele — do jeito que
-  // está, exigir check-in de apoio trancaria o fluxo de suporte.
+  // Promotor de APOIO (route_person_assignments): vale o check-in de quem
+  // abriu a rota (acima). Se ninguém abriu — o titular faltou —, o apoio faz o
+  // próprio check-in, como o titular faria.
   if (route.promoter_id !== req.employeeId) {
     const isSupport = await query(
       `SELECT 1 FROM route_person_assignments rpa
@@ -3904,9 +3923,10 @@ async function requireRouteCheckin(req, res, routeId) {
         LIMIT 1`,
       [routeId, req.employeeId]
     );
-    if (isSupport.rows.length) return route;
-    res.status(404).json({ error: 'Rota não encontrada' });
-    return null;
+    if (!isSupport.rows.length) {
+      res.status(404).json({ error: 'Rota não encontrada' });
+      return null;
+    }
   }
   // Rota SEM horário (slot '00:00'): não há slot para casar — basta ter
   // check-in no PDV. Rota COM horário: a visita precisa ser do MESMO slot, senão
@@ -4524,7 +4544,7 @@ router.get('/promotor/pending-justifications', promotorAuth, async (req, res) =>
        FROM merch_routes r
        LEFT JOIN pdvs p ON p.id = r.pdv_id
        LEFT JOIN merch_brands b ON b.id = r.brand_id
-       WHERE r.promoter_id=$1
+       WHERE ${routeExecutor('r')}=$1
          AND r.visit_date < $2
          AND r.status IN ('scheduled','confirmed','in_progress')
        ORDER BY r.visit_date ASC, r.scheduled_time ASC`,
@@ -4543,7 +4563,7 @@ router.post('/promotor/routes/:id/justify', promotorAuth, async (req, res) => {
     }
     await ensureNotDoneColumns();
     const check = await query(
-      `SELECT id, status FROM merch_routes WHERE id=$1 AND promoter_id=$2`,
+      `SELECT r.id, r.status FROM merch_routes r WHERE r.id=$1 AND ${routeExecutor('r')}=$2`,
       [req.params.id, req.employeeId]
     );
     if (!check.rows.length) return res.status(404).json({ error: 'Rota não encontrada' });
@@ -4588,7 +4608,7 @@ router.post('/promotor/routes/:id/checkin', promotorAuth, async (req, res) => {
     // permitia burlar a barreira sem nenhum registro da justificativa.
     try {
       await ensurePdvGeofenceColumn(query);
-      const routeInfo = await query(`SELECT pdv_id FROM merch_routes WHERE id=$1 AND promoter_id=$2`, [req.params.id, req.employeeId]);
+      const routeInfo = await query(`SELECT r.pdv_id FROM merch_routes r WHERE r.id=$1 AND ${canWorkRoute('r', '$2')}`, [req.params.id, req.employeeId]);
       const pdvId0 = routeInfo.rows[0]?.pdv_id;
       if (pdvId0) {
         const pdvGeo = await query(`SELECT p.id, p.name, p.type, p.latitude, p.longitude, p.radius_meters, p.geofence_polygon
@@ -4683,7 +4703,7 @@ router.post('/promotor/routes/:id/checkin', promotorAuth, async (req, res) => {
       `SELECT r.*, bc.require_checkin_photo, r.pdv_id, r.visit_date
        FROM merch_routes r
        LEFT JOIN brand_checklists bc ON bc.id = r.checklist_id
-       WHERE r.id=$1 AND (r.promoter_id=$2 OR EXISTS (SELECT 1 FROM route_person_assignments rpa WHERE rpa.route_id=r.id AND rpa.employee_id=$2 AND COALESCE(rpa.active, true)=true))
+       WHERE r.id=$1 AND ${canWorkRoute('r', '$2')}
       `, [req.params.id, req.employeeId]
     );
     if (!route.rows.length) return res.status(404).json({ error: 'Rota não encontrada' });
@@ -4790,9 +4810,9 @@ router.post('/promotor/routes/:id/checkin', promotorAuth, async (req, res) => {
     try {
       await ensureNotDoneColumns();
       const pending = await query(
-        `SELECT COUNT(*)::int AS cnt FROM merch_routes
-         WHERE promoter_id=$1 AND visit_date < $2
-           AND status IN ('scheduled','confirmed','in_progress')`,
+        `SELECT COUNT(*)::int AS cnt FROM merch_routes r
+         WHERE ${routeExecutor('r')}=$1 AND r.visit_date < $2
+           AND r.status IN ('scheduled','confirmed','in_progress')`,
         [req.employeeId, todayStr]
       );
       if (pending.rows[0].cnt > 0) {
@@ -4879,9 +4899,10 @@ router.post('/promotor/routes/:id/checkin', promotorAuth, async (req, res) => {
 
     const result = await query(
       `UPDATE merch_routes SET status='in_progress', checkin_at=COALESCE($6::timestamptz, NOW()), checkin_latitude=$2,
-       checkin_longitude=$3, checkin_device=$4, checkin_photo_url=$5, updated_at=NOW()
+       checkin_longitude=$3, checkin_device=$4, checkin_photo_url=$5, updated_at=NOW(),
+       executor_id=CASE WHEN promoter_id = $7::uuid THEN NULL ELSE $7::uuid END
        WHERE id=$1 RETURNING *`,
-      [req.params.id, latitude, longitude, device, effectivePhotoUrl, offlineAt]
+      [req.params.id, latitude, longitude, device, effectivePhotoUrl, offlineAt, req.employeeId]
     );
 
     if (all_routes_at_pdv) {
@@ -4889,11 +4910,12 @@ router.post('/promotor/routes/:id/checkin', promotorAuth, async (req, res) => {
       // Antes ela atingia todas as rotas do PDV do dia, o que fazia o check-in
       // das 07:00 validar também a rota das 13:00.
       await query(
-        `UPDATE merch_routes SET status='in_progress', checkin_at=COALESCE(checkin_at, $10::timestamptz, NOW()), checkin_latitude=$1,
-         checkin_longitude=$2, checkin_device=$3, checkin_photo_url=COALESCE(checkin_photo_url, $4), updated_at=NOW()
-         WHERE promoter_id=$5 AND pdv_id=$6 AND visit_date=$7 AND status IN ('scheduled','confirmed')
-           AND COALESCE(window_start, scheduled_time, '00:00'::time) = $8::time
-           AND id <> $9`,
+        `UPDATE merch_routes r SET status='in_progress', checkin_at=COALESCE(r.checkin_at, $10::timestamptz, NOW()), checkin_latitude=$1,
+         checkin_longitude=$2, checkin_device=$3, checkin_photo_url=COALESCE(r.checkin_photo_url, $4), updated_at=NOW(),
+         executor_id=CASE WHEN r.promoter_id = $5::uuid THEN NULL ELSE $5::uuid END
+         WHERE ${canWorkRoute('r', '$5')} AND r.pdv_id=$6 AND r.visit_date=$7 AND r.status IN ('scheduled','confirmed')
+           AND COALESCE(r.window_start, r.scheduled_time, '00:00'::time) = $8::time
+           AND r.id <> $9`,
         [latitude, longitude, device, effectivePhotoUrl, req.employeeId, pdvId, route.rows[0].visit_date, slotKey, req.params.id, offlineAt]
       );
     }
@@ -5317,7 +5339,7 @@ router.post('/promotor/routes/:routeId/categories/:catId/photo', promotorAuth, a
             await query(
               `INSERT INTO live_photo_books (organization_id, brand_id, pdv_id, route_id, category_id, photo_type, photo_url, promoter_id, captured_at, upload_source)
                VALUES ($1,$2,$3,$4,$5,'before',$6,$7,NOW(),'app')`,
-              [r.organization_id, brandForBook, r.pdv_id, req.params.routeId, catId, pUrl, r.promoter_id]
+              [r.organization_id, brandForBook, r.pdv_id, req.params.routeId, catId, pUrl, req.employeeId || r.promoter_id]
             );
           }
         }
@@ -5490,7 +5512,7 @@ router.post('/promotor/routes/:routeId/categories/:catId/after-photo', promotorA
             await query(
               `INSERT INTO live_photo_books (organization_id, brand_id, pdv_id, route_id, category_id, photo_type, photo_url, promoter_id, captured_at, upload_source)
                VALUES ($1,$2,$3,$4,$5,'after',$6,$7,NOW(),'app')`,
-              [r.organization_id, brandForBook, r.pdv_id, req.params.routeId, catId, pUrl, r.promoter_id]
+              [r.organization_id, brandForBook, r.pdv_id, req.params.routeId, catId, pUrl, req.employeeId || r.promoter_id]
             );
           }
         }
@@ -5567,7 +5589,7 @@ router.post('/promotor/routes/:id/checkout', promotorAuth, async (req, res) => {
     const todayStr = saoPauloDateStr(offlineAt || new Date());
 
     // Get route info
-    const routeRes = await query('SELECT * FROM merch_routes WHERE id=$1 AND promoter_id=$2', [req.params.id, req.employeeId]);
+    const routeRes = await query(`SELECT r.* FROM merch_routes r WHERE r.id=$1 AND ${canWorkRoute('r', '$2')}`, [req.params.id, req.employeeId]);
     if (!routeRes.rows.length) return res.status(404).json({ error: 'Rota não encontrada' });
     const route = routeRes.rows[0];
 
@@ -5625,10 +5647,10 @@ router.post('/promotor/routes/:id/checkout', promotorAuth, async (req, res) => {
 
     // Complete the route
     const result = await query(
-      `UPDATE merch_routes SET status='completed', checkout_at=COALESCE($6::timestamptz, NOW()), checkout_latitude=$2,
+      `UPDATE merch_routes SET status='completed', checkout_at=COALESCE($5::timestamptz, NOW()), checkout_latitude=$2,
        checkout_longitude=$3, completion_notes=$4, progress_pct=100,
-       completed_at=COALESCE($6::timestamptz, NOW()), updated_at=NOW() WHERE id=$1 AND promoter_id=$5 RETURNING *`,
-      [req.params.id, latitude, longitude, notes, req.employeeId, offlineAt]
+       completed_at=COALESCE($5::timestamptz, NOW()), updated_at=NOW() WHERE id=$1 RETURNING *`,
+      [req.params.id, latitude, longitude, notes, offlineAt]
     );
 
     // Rotas de outros PDVs permanecem abertas: o checkout é sempre manual.
@@ -5667,8 +5689,8 @@ router.post('/promotor/routes/:id/checkout', promotorAuth, async (req, res) => {
     let canCheckoutPdv = false;
     try {
       const remaining = await query(
-        `SELECT COUNT(*) as cnt FROM merch_routes
-         WHERE promoter_id=$1 AND pdv_id=$2 AND visit_date=$3 AND status IN ('scheduled','confirmed','in_progress') AND id != $4
+        `SELECT COUNT(*) as cnt FROM merch_routes r
+         WHERE ${routeIsMine('r', '$1')} AND pdv_id=$2 AND visit_date=$3 AND status IN ('scheduled','confirmed','in_progress') AND id != $4
            AND COALESCE(window_start, scheduled_time, '00:00'::time) = $5::time`,
         [req.employeeId, route.pdv_id, todayStr, req.params.id, slotKey]
       );
@@ -5723,7 +5745,7 @@ router.post('/promotor/pdv-checkout', promotorAuth, async (req, res) => {
     //   4. horário da última rota concluída no PDV.
     let slotKey = normalizeTimeToHHMM(slot_time);
     if (!slotKey && route_id) {
-      const rr = await query(`SELECT * FROM merch_routes WHERE id=$1 AND promoter_id=$2`, [route_id, req.employeeId]);
+      const rr = await query(`SELECT r.* FROM merch_routes r WHERE r.id=$1 AND ${canWorkRoute('r', '$2')}`, [route_id, req.employeeId]);
       if (rr.rows.length) slotKey = routeSlotKey(rr.rows[0]);
     }
     if (!slotKey) {
@@ -5744,7 +5766,7 @@ router.post('/promotor/pdv-checkout', promotorAuth, async (req, res) => {
         });
       } else {
         const lastRoute = await query(
-          `SELECT * FROM merch_routes WHERE promoter_id=$1 AND pdv_id=$2 AND visit_date=$3
+          `SELECT r.* FROM merch_routes r WHERE ${canWorkRoute('r', '$1')} AND pdv_id=$2 AND visit_date=$3
            ORDER BY checkout_at DESC NULLS LAST LIMIT 1`,
           [req.employeeId, pdv_id, todayStr]
         );
@@ -5756,8 +5778,8 @@ router.post('/promotor/pdv-checkout', promotorAuth, async (req, res) => {
     // Rotas pendentes do MESMO slot. As rotas de outro horário no mesmo PDV não
     // bloqueiam: são outra visita, com check-in e check-out próprios.
     const pendingRoutes = await query(
-      `SELECT COUNT(*) as cnt FROM merch_routes
-       WHERE promoter_id=$1 AND pdv_id=$2 AND visit_date=$3 AND status IN ('scheduled','confirmed','in_progress')
+      `SELECT COUNT(*) as cnt FROM merch_routes r
+       WHERE ${routeIsMine('r', '$1')} AND pdv_id=$2 AND visit_date=$3 AND status IN ('scheduled','confirmed','in_progress')
          AND COALESCE(window_start, scheduled_time, '00:00'::time) = $4::time`,
       [req.employeeId, pdv_id, todayStr, slotKey]
     );
@@ -5789,7 +5811,7 @@ router.post('/promotor/pdv-checkout', promotorAuth, async (req, res) => {
         if (photo_url) {
           // Save checkout photo linked to last route at PDV (mesmo slot)
           const lastRoute = await query(
-            `SELECT id FROM merch_routes WHERE promoter_id=$1 AND pdv_id=$2 AND visit_date=$3
+            `SELECT r.id FROM merch_routes r WHERE ${canWorkRoute('r', '$1')} AND pdv_id=$2 AND visit_date=$3
                AND COALESCE(window_start, scheduled_time, '00:00'::time) = $4::time
              ORDER BY checkout_at DESC NULLS LAST LIMIT 1`,
             [req.employeeId, pdv_id, todayStr, slotKey]
@@ -5846,7 +5868,7 @@ router.post('/promotor/pdv-checkout/photo', promotorAuth, async (req, res) => {
     // A foto de saída pertence a UM slot. Com slot explícito, a rota é a do
     // próprio slot; sem ele, a mais recente do PDV.
     const lastRoute = await query(
-      `SELECT id FROM merch_routes WHERE promoter_id=$1 AND pdv_id=$2 AND visit_date=$3
+      `SELECT r.id FROM merch_routes r WHERE ${canWorkRoute('r', '$1')} AND pdv_id=$2 AND visit_date=$3
          AND ($4::text IS NULL OR COALESCE(window_start, scheduled_time, '00:00'::time) = $4::time)
        ORDER BY checkout_at DESC NULLS LAST LIMIT 1`,
       [req.employeeId, pdv_id, todayStr, normalizeTimeToHHMM(slot_time)]
@@ -5873,8 +5895,8 @@ router.get('/promotor/pdv-status', promotorAuth, async (req, res) => {
     const slotKey = normalizeTimeToHHMM(slot_time);
 
     const routes = await query(
-      `SELECT id, brand_id, status, scheduled_time FROM merch_routes
-       WHERE promoter_id=$1 AND pdv_id=$2 AND visit_date=$3
+      `SELECT id, brand_id, status, scheduled_time FROM merch_routes r
+       WHERE ${routeIsMine('r', '$1')} AND pdv_id=$2 AND visit_date=$3
          AND ($4::text IS NULL OR COALESCE(window_start, scheduled_time, '00:00'::time) = $4::time)
        ORDER BY scheduled_time`,
       [req.employeeId, pdv_id, todayStr, slotKey]
@@ -6045,7 +6067,7 @@ router.post('/promotor/routes/:routeId/categories/:catId/extra-point', promotorA
     }
 
     // Verify route belongs to promoter
-    const route = await query('SELECT * FROM merch_routes WHERE id=$1 AND promoter_id=$2', [routeId, req.employeeId]);
+    const route = await query(`SELECT r.* FROM merch_routes r WHERE r.id=$1 AND ${canWorkRoute('r', '$2')}`, [routeId, req.employeeId]);
     if (!route.rows.length) return res.status(404).json({ error: 'Rota não encontrada' });
     if (!(await requireRouteCheckin(req, res, routeId))) return;
 
@@ -6441,18 +6463,18 @@ router.get('/workload', authenticate, async (req, res) => {
     const { promoter_id, date_from, date_to } = req.query;
 
     const result = await query(
-      `SELECT r.visit_date, r.promoter_id, e.full_name as promoter_name,
+      `SELECT r.visit_date, ${routeExecutor('r')} as promoter_id, e.full_name as promoter_name,
               COUNT(*) as visits,
               SUM(COALESCE(r.estimated_duration_min, 60)) as total_minutes,
               COUNT(CASE WHEN r.status = 'completed' THEN 1 END) as completed,
               COUNT(CASE WHEN r.status = 'in_progress' THEN 1 END) as in_progress,
               COUNT(CASE WHEN r.status = 'scheduled' THEN 1 END) as scheduled
        FROM merch_routes r
-       LEFT JOIN employees e ON e.id = r.promoter_id
+       LEFT JOIN employees e ON e.id = ${routeExecutor('r')}
        WHERE r.organization_id = $1 AND r.status != 'cancelled'
-       ${promoter_id ? 'AND r.promoter_id = $4' : ''}
+       ${promoter_id ? `AND ${routeExecutor('r')} = $4` : ''}
        AND r.visit_date >= $2 AND r.visit_date <= $3
-       GROUP BY r.visit_date, r.promoter_id, e.full_name
+       GROUP BY r.visit_date, ${routeExecutor('r')}, e.full_name
        ORDER BY r.visit_date`,
       promoter_id ? [orgId, date_from, date_to, promoter_id] : [orgId, date_from, date_to]
     );

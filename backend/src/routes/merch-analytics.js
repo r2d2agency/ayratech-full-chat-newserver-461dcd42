@@ -2,9 +2,11 @@ import express from 'express';
 import { query } from '../db.js';
 import { authenticate } from '../middleware/auth.js';
 import { logInfo, logError } from '../logger.js';
+import { routeExecutorReady, routeExecutor } from '../lib/route-executor.js';
 
 const router = express.Router();
 router.use(authenticate);
+router.use(routeExecutorReady);
 
 async function getOrgInfo(userId) {
   await ensureBrandRefs();
@@ -181,7 +183,7 @@ function buildRouteFiltersFromQuery(queryParams, params, startIdx, routeAlias = 
   if (date_to) { filters += ` AND ${routeAlias}.visit_date <= $${idx}`; params.push(date_to); idx++; }
   if (brand_id) { brandRef = `$${idx}`; filters += ` AND ${BrandRule.route(routeAlias, brandRef)}`; params.push(brand_id); idx++; }
   if (pdv_id) { filters += ` AND ${routeAlias}.pdv_id = $${idx}`; params.push(pdv_id); idx++; }
-  if (promoter_id) { filters += ` AND ${routeAlias}.promoter_id = $${idx}`; params.push(promoter_id); idx++; }
+  if (promoter_id) { filters += ` AND ${routeExecutor(routeAlias)} = $${idx}`; params.push(promoter_id); idx++; }
   if (queryParams.city) { filters += cityClause(routeAlias, idx); params.push(queryParams.city); idx++; }
 
   return { filters, idx, brandRef };
@@ -221,7 +223,7 @@ router.get('/dashboard', async (req, res) => {
     if (date_to) { dateFilter += ` AND r.visit_date <= $${idx}`; params.push(date_to); idx++; }
     if (brand_id) { bx = `$${idx}`; brandFilter = ` AND ${BrandRule.route('r', bx)}`; params.push(brand_id); idx++; }
     if (pdv_id) { pdvFilter = ` AND r.pdv_id = $${idx}`; params.push(pdv_id); idx++; }
-    if (promoter_id) { promoterFilter = ` AND r.promoter_id = $${idx}`; params.push(promoter_id); idx++; }
+    if (promoter_id) { promoterFilter = ` AND COALESCE(r.executor_id, r.promoter_id) = $${idx}`; params.push(promoter_id); idx++; }
     let cityFilter = '';
     if (req.query.city) { cityFilter = cityClause('r', idx); params.push(req.query.city); idx++; }
 
@@ -240,7 +242,7 @@ router.get('/dashboard', async (req, res) => {
         COUNT(*) FILTER (WHERE ${st} NOT IN ('completed','in_progress','scheduled','confirmed','pending')) as other_routes,
         COUNT(DISTINCT r.brand_id) as brands_served,
         COUNT(DISTINCT r.pdv_id) as pdvs_served,
-        COUNT(DISTINCT r.promoter_id) as active_promoters,
+        COUNT(DISTINCT COALESCE(r.executor_id, r.promoter_id)) as active_promoters,
         AVG(EXTRACT(EPOCH FROM (r.checkout_at - r.checkin_at))/60) FILTER (WHERE r.checkin_at IS NOT NULL AND r.checkout_at IS NOT NULL) as avg_visit_min
       FROM merch_routes r WHERE r.organization_id = $1 ${extraFilter}
     `, params)).rows[0];
@@ -365,7 +367,7 @@ router.get('/report/pdv', async (req, res) => {
     if (pdv_id) { filters += ` AND r.pdv_id = $${idx}`; params.push(pdv_id); idx++; }
     let bx = null;
     if (brand_id) { bx = `$${idx}`; filters += ` AND ${BrandRule.route('r', bx)}`; params.push(brand_id); idx++; }
-    if (promoter_id) { filters += ` AND r.promoter_id = $${idx}`; params.push(promoter_id); idx++; }
+    if (promoter_id) { filters += ` AND COALESCE(r.executor_id, r.promoter_id) = $${idx}`; params.push(promoter_id); idx++; }
     if (req.query.city) { filters += cityClause('r', idx); params.push(req.query.city); idx++; }
 
     const rows = (await query(`
@@ -376,7 +378,7 @@ router.get('/report/pdv', async (req, res) => {
          WHERE mrp.pdv_id = p.id AND mr.organization_id = p.organization_id) as network,
         COUNT(DISTINCT r.id) as total_visits,
         COUNT(DISTINCT r.brand_id) as brands_served,
-        COUNT(DISTINCT r.promoter_id) as promoters,
+        COUNT(DISTINCT COALESCE(r.executor_id, r.promoter_id)) as promoters,
         COUNT(*) FILTER (WHERE ${BrandRule.status('r', bx)} = 'completed') as completed,
         AVG(EXTRACT(EPOCH FROM (r.checkout_at - r.checkin_at))/60) FILTER (WHERE r.checkin_at IS NOT NULL AND r.checkout_at IS NOT NULL) as avg_duration_min
       FROM merch_routes r
@@ -397,7 +399,7 @@ router.get('/report/pdv', async (req, res) => {
         if (date_to) { f2 += ` AND r2.visit_date <= $${i2}`; p2.push(date_to); i2++; }
         let b2 = null;
         if (brand_id) { b2 = `$${i2}`; f2 += ` AND ${BrandRule.route('r2', b2)}`; p2.push(brand_id); i2++; }
-        if (promoter_id) { f2 += ` AND r2.promoter_id = $${i2}`; p2.push(promoter_id); i2++; }
+        if (promoter_id) { f2 += ` AND COALESCE(r2.executor_id, r2.promoter_id) = $${i2}`; p2.push(promoter_id); i2++; }
         const fExec = f2 + andBrand(b2, BrandRule.item('rpe', b2));
         const stats = (await query(`
           SELECT
@@ -442,7 +444,7 @@ router.get('/report/brand', async (req, res) => {
       SELECT b.id as brand_id, b.name as brand_name,
         COUNT(DISTINCT r.id) as total_routes,
         COUNT(DISTINCT r.pdv_id) as pdvs_served,
-        COUNT(DISTINCT r.promoter_id) as promoters,
+        COUNT(DISTINCT COALESCE(r.executor_id, r.promoter_id)) as promoters,
         COUNT(*) FILTER (WHERE ${BrandRule.status('r', 'b.id')} = 'completed') as completed
       FROM merch_routes r
       JOIN LATERAL (
@@ -501,7 +503,7 @@ router.get('/report/promoter', async (req, res) => {
     let filters = '';
     if (date_from) { filters += ` AND r.visit_date >= $${idx}`; params.push(date_from); idx++; }
     if (date_to) { filters += ` AND r.visit_date <= $${idx}`; params.push(date_to); idx++; }
-    if (promoter_id) { filters += ` AND r.promoter_id = $${idx}`; params.push(promoter_id); idx++; }
+    if (promoter_id) { filters += ` AND COALESCE(r.executor_id, r.promoter_id) = $${idx}`; params.push(promoter_id); idx++; }
     // Portal da marca: só promotores com rotas da marca + só rotas da marca
     const brandId = locked.lockedBrandId || req.query.brand_id || null;
     let bx = null;
@@ -518,7 +520,7 @@ router.get('/report/promoter', async (req, res) => {
         COUNT(DISTINCT r.pdv_id) as pdvs_visited,
         AVG(EXTRACT(EPOCH FROM (r.checkout_at - r.checkin_at))/60) FILTER (WHERE r.checkin_at IS NOT NULL AND r.checkout_at IS NOT NULL) as avg_visit_min
       FROM merch_routes r
-      JOIN employees e ON e.id = r.promoter_id
+      JOIN employees e ON e.id = COALESCE(r.executor_id, r.promoter_id)
       WHERE r.organization_id = $1 ${filters}
       GROUP BY e.id, e.full_name
       ORDER BY total_routes DESC
@@ -532,9 +534,9 @@ router.get('/report/promoter', async (req, res) => {
         if (brandId) { enrichParams.push(brandId); eb = `$${enrichParams.length}`; enrichExtra = ` AND ${BrandRule.route('r2', eb)}`; }
         const stats = (await query(`
           SELECT
-            (SELECT COUNT(*) FROM route_product_executions rpe JOIN merch_routes r2 ON r2.id = rpe.route_id WHERE r2.promoter_id = $1 AND r2.organization_id = $2${enrichExtra}${andBrand(eb, BrandRule.item('rpe', eb))}) as executed,
-            (SELECT COALESCE(SUM(qty_store + qty_stock), 0) FROM product_damages pd JOIN merch_routes r2 ON r2.id = pd.route_id WHERE r2.promoter_id = $1 AND r2.organization_id = $2${enrichExtra}${andBrand(eb, BrandRule.damage('pd', 'r2', eb))}) as damages,
-            (SELECT COALESCE(SUM(qty_store + qty_stock), 0) FROM product_ruptures pr JOIN merch_routes r2 ON r2.id = pr.route_id WHERE r2.promoter_id = $1 AND r2.organization_id = $2${enrichExtra}${andBrand(eb, BrandRule.product('pr', 'r2', eb))}) as stockouts
+            (SELECT COUNT(*) FROM route_product_executions rpe JOIN merch_routes r2 ON r2.id = rpe.route_id WHERE COALESCE(r2.executor_id, r2.promoter_id) = $1 AND r2.organization_id = $2${enrichExtra}${andBrand(eb, BrandRule.item('rpe', eb))}) as executed,
+            (SELECT COALESCE(SUM(qty_store + qty_stock), 0) FROM product_damages pd JOIN merch_routes r2 ON r2.id = pd.route_id WHERE COALESCE(r2.executor_id, r2.promoter_id) = $1 AND r2.organization_id = $2${enrichExtra}${andBrand(eb, BrandRule.damage('pd', 'r2', eb))}) as damages,
+            (SELECT COALESCE(SUM(qty_store + qty_stock), 0) FROM product_ruptures pr JOIN merch_routes r2 ON r2.id = pr.route_id WHERE COALESCE(r2.executor_id, r2.promoter_id) = $1 AND r2.organization_id = $2${enrichExtra}${andBrand(eb, BrandRule.product('pr', 'r2', eb))}) as stockouts
         `, enrichParams)).rows[0];
         
         row.products_executed = parseInt(stats?.executed) || 0;
@@ -554,7 +556,7 @@ router.get('/report/promoter', async (req, res) => {
           const pb = `$${phParams.length}`;
           phExtra = ` AND ${BrandRule.route('r', pb)} AND ${BrandRule.item('rp', pb)}`;
         }
-        const ph = (await query(`SELECT COUNT(*) as cnt FROM route_photos rp JOIN merch_routes r ON r.id = rp.route_id WHERE r.promoter_id=$1 AND r.organization_id=$2${phExtra}`, phParams)).rows[0];
+        const ph = (await query(`SELECT COUNT(*) as cnt FROM route_photos rp JOIN merch_routes r ON r.id = rp.route_id WHERE COALESCE(r.executor_id, r.promoter_id)=$1 AND r.organization_id=$2${phExtra}`, phParams)).rows[0];
         row.photos = parseInt(ph?.cnt) || 0;
       } catch { row.photos = 0; }
 
@@ -597,12 +599,12 @@ router.get('/report/product', authenticate, async (req, res) => {
         COUNT(*) FILTER (WHERE rpe.status='completed') as executed,
         COALESCE(SUM(rpe.qty_store),0) as stock_store,
         COALESCE(SUM(rpe.qty_stock),0) as stock_stock,
-        COUNT(DISTINCT r.promoter_id) as promoters_count,
+        COUNT(DISTINCT COALESCE(r.executor_id, r.promoter_id)) as promoters_count,
         COALESCE(STRING_AGG(DISTINCT e.full_name, ', ' ORDER BY e.full_name), '') as promoters
       FROM route_product_executions rpe
       JOIN merch_routes r ON r.id = rpe.route_id
       JOIN merch_products p ON p.id = rpe.product_id
-      LEFT JOIN employees e ON e.id = r.promoter_id
+      LEFT JOIN employees e ON e.id = COALESCE(r.executor_id, r.promoter_id)
       LEFT JOIN merch_brands b ON b.id = COALESCE(p.brand_id, r.brand_id)
       LEFT JOIN pdvs pv ON pv.id = r.pdv_id
       WHERE r.organization_id = $1 ${routeFilters}${andBrand(bx, BrandRule.item('rpe', bx))} ${productFilter}
@@ -908,7 +910,7 @@ router.get('/report/stockouts', async (req, res) => {
       FROM product_ruptures rup
       JOIN merch_routes r ON r.id = rup.route_id
       JOIN pdvs p ON p.id = r.pdv_id
-      JOIN employees e ON e.id = r.promoter_id
+      JOIN employees e ON e.id = COALESCE(r.executor_id, r.promoter_id)
       JOIN merch_products pr ON pr.id = rup.product_id
       LEFT JOIN merch_brands b ON b.id = COALESCE(r.brand_id, pr.brand_id)
       WHERE r.organization_id = $1 ${filters}${andBrand(bx, BrandRule.product('rup', 'r', bx))}
@@ -956,7 +958,7 @@ router.get('/report/occurrences', async (req, res) => {
         FROM product_damages d
         JOIN merch_routes r ON r.id = d.route_id
         LEFT JOIN pdvs p ON p.id = r.pdv_id
-        LEFT JOIN employees e ON e.id = r.promoter_id
+        LEFT JOIN employees e ON e.id = COALESCE(r.executor_id, r.promoter_id)
         LEFT JOIN merch_products pr ON pr.id = d.product_id
         LEFT JOIN merch_brands b ON b.id = COALESCE(d.brand_id, pr.brand_id, r.brand_id)
        WHERE r.organization_id = $1 ${filters}
@@ -969,7 +971,7 @@ router.get('/report/occurrences', async (req, res) => {
         FROM product_ruptures rup
         JOIN merch_routes r ON r.id = rup.route_id
         LEFT JOIN pdvs p ON p.id = r.pdv_id
-        LEFT JOIN employees e ON e.id = r.promoter_id
+        LEFT JOIN employees e ON e.id = COALESCE(r.executor_id, r.promoter_id)
         LEFT JOIN merch_products pr ON pr.id = rup.product_id
         LEFT JOIN merch_brands b ON b.id = COALESCE(pr.brand_id, r.brand_id)
        WHERE r.organization_id = $1 ${filters}
@@ -1101,7 +1103,7 @@ router.get('/inactivity/report', authenticate, async (req, res) => {
           r.checkin_at,
           r.checkout_at,
           r.completed_at,
-          r.promoter_id,
+          COALESCE(r.executor_id, r.promoter_id) AS promoter_id,
           r.pdv_id,
           r.brand_id,
           COALESCE(p.name, '') AS pdv_name,
@@ -1111,7 +1113,7 @@ router.get('/inactivity/report', authenticate, async (req, res) => {
           COALESCE(NULLIF(b.name, ''), (SELECT string_agg(bm.name, ', ' ORDER BY bm.name) FROM route_brands rbn JOIN merch_brands bm ON bm.id = rbn.brand_id WHERE rbn.route_id = r.id), '') AS brand_name
         FROM merch_routes r
         LEFT JOIN pdvs p ON p.id = r.pdv_id
-        LEFT JOIN employees e ON e.id = r.promoter_id
+        LEFT JOIN employees e ON e.id = COALESCE(r.executor_id, r.promoter_id)
         LEFT JOIN merch_brands b ON b.id = r.brand_id
         WHERE r.organization_id = $1
           AND r.checkin_at IS NOT NULL
@@ -1243,7 +1245,7 @@ router.get('/analytical', async (req, res) => {
         ${itemsExpr.executed} AS items_executed
       FROM merch_routes r
       LEFT JOIN pdvs p ON p.id = r.pdv_id
-      LEFT JOIN employees e ON e.id = r.promoter_id
+      LEFT JOIN employees e ON e.id = COALESCE(r.executor_id, r.promoter_id)
       LEFT JOIN merch_brands b ON b.id = r.brand_id
       WHERE r.organization_id=$1 ${filters}
       ORDER BY p.name NULLS LAST, r.visit_date
@@ -1378,7 +1380,7 @@ router.get('/brand-record/:brandId', async (req, res) => {
       SELECT 
         COUNT(DISTINCT r.id) as total_routes,
         COUNT(DISTINCT r.pdv_id) as pdvs_served,
-        COUNT(DISTINCT r.promoter_id) as promoters,
+        COUNT(DISTINCT COALESCE(r.executor_id, r.promoter_id)) as promoters,
         COUNT(*) FILTER (WHERE ${BrandRule.status('r', '$2')} = 'completed') as completed_routes
       FROM merch_routes r WHERE r.organization_id = $1 AND ${BrandRule.route('r', '$2')} ${dateFilter}
     `, params)).rows[0];
@@ -1392,7 +1394,7 @@ router.get('/brand-record/:brandId', async (req, res) => {
              (SELECT COUNT(*) FROM route_product_executions rpe WHERE rpe.route_id = r.id AND rpe.status = 'completed' AND ${BrandRule.item('rpe', '$2')}) as completed_products
       FROM merch_routes r
       JOIN pdvs p ON p.id = r.pdv_id
-      JOIN employees e ON e.id = r.promoter_id
+      JOIN employees e ON e.id = COALESCE(r.executor_id, r.promoter_id)
       WHERE r.organization_id = $1 AND ${BrandRule.route('r', '$2')} ${dateFilter}
       ORDER BY r.visit_date DESC, r.scheduled_time DESC
       LIMIT 50
@@ -1461,7 +1463,7 @@ router.get('/brand-record/:brandId', async (req, res) => {
              p.name as pdv_name, e.full_name as promoter_name
       FROM merch_routes r
       JOIN pdvs p ON p.id = r.pdv_id
-      JOIN employees e ON e.id = r.promoter_id
+      JOIN employees e ON e.id = COALESCE(r.executor_id, r.promoter_id)
       WHERE r.organization_id = $1 AND ${BrandRule.route('r', '$2')} AND r.visit_date > CURRENT_DATE
       ORDER BY r.visit_date ASC
       LIMIT 20
@@ -1495,7 +1497,7 @@ async function gatherAiContext(orgId, filters = {}) {
   if (date_to) { extra += ` AND r.visit_date <= $${idx++}`; params.push(date_to); }
   if (brand_id) { extra += ` AND ${BrandRule.route('r', `$${idx++}`)}`; params.push(brand_id); }
   if (pdv_id) { extra += ` AND r.pdv_id = $${idx++}`; params.push(pdv_id); }
-  if (promoter_id) { extra += ` AND r.promoter_id = $${idx++}`; params.push(promoter_id); }
+  if (promoter_id) { extra += ` AND COALESCE(r.executor_id, r.promoter_id) = $${idx++}`; params.push(promoter_id); }
 
   const kpi = (await query(`
     SELECT
@@ -1505,7 +1507,7 @@ async function gatherAiContext(orgId, filters = {}) {
       COUNT(*) FILTER (WHERE r.status IN ('scheduled','confirmed','pending'))::int AS pending,
       COUNT(DISTINCT r.brand_id)::int AS brands_served,
       COUNT(DISTINCT r.pdv_id)::int AS pdvs_served,
-      COUNT(DISTINCT r.promoter_id)::int AS active_promoters
+      COUNT(DISTINCT COALESCE(r.executor_id, r.promoter_id))::int AS active_promoters
     FROM merch_routes r WHERE r.organization_id=$1 ${extra}
   `, params)).rows[0] || {};
 
@@ -1534,7 +1536,7 @@ async function gatherAiContext(orgId, filters = {}) {
       COUNT(*)::int AS total,
       COUNT(*) FILTER (WHERE r.status='completed')::int AS completed
     FROM merch_routes r
-    LEFT JOIN employees e ON e.id=r.promoter_id
+    LEFT JOIN employees e ON e.id=COALESCE(r.executor_id, r.promoter_id)
     WHERE r.organization_id=$1 ${extra}
     GROUP BY e.full_name ORDER BY completed DESC LIMIT 10
   `, params)).rows;

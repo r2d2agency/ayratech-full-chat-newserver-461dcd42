@@ -4,6 +4,7 @@ import fs from 'fs';
 import { query } from '../db.js';
 import { authenticate } from '../middleware/auth.js';
 import { logInfo, logError } from '../logger.js';
+import { ensureRouteExecutorColumn, routeExecutor } from '../lib/route-executor.js';
 import * as whatsappProvider from '../lib/whatsapp-provider.js';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 
@@ -174,6 +175,7 @@ export async function computeMetrics(orgId, brandId, startISO, endISO) {
 
 // Detail rows for the analytical section — one row per route.
 export async function computeAnalyticalRows(orgId, brandId, startISO, endISO) {
+  await ensureRouteExecutorColumn();
   const params = [orgId, startISO, endISO];
   let brandFilter = '';
   if (brandId) {
@@ -192,7 +194,7 @@ export async function computeAnalyticalRows(orgId, brandId, startISO, endISO) {
       ${itemsExpr.executed} AS items_executed
     FROM merch_routes r
     LEFT JOIN pdvs p ON p.id = r.pdv_id
-    LEFT JOIN employees e ON e.id = r.promoter_id
+    LEFT JOIN employees e ON e.id = ${routeExecutor('r')}
     LEFT JOIN brands b ON b.id = r.brand_id
     WHERE r.organization_id=$1 AND r.visit_date BETWEEN $2::date AND $3::date ${brandFilter}
     ORDER BY p.name NULLS LAST, r.visit_date

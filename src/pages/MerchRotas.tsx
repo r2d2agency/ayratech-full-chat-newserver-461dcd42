@@ -1,3 +1,4 @@
+import { routePersonLabel } from "@/lib/route-executor";
 import { useState, useMemo, useEffect, useRef } from "react";
 import { MainLayout } from "@/components/layout/MainLayout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -623,7 +624,7 @@ export default function MerchRotas() {
                                       )}
                                     </div>
                                     <div className="text-xs text-muted-foreground flex items-center gap-2">
-                                      <span className="flex items-center gap-1"><User className="h-3 w-3" />{r.promoter_name}</span>
+                                      <span className="flex items-center gap-1"><User className="h-3 w-3" />{routePersonLabel(r)}</span>
                                       <span>•</span>
                                       <span>{r.brand_name}</span>
                                     </div>
@@ -733,7 +734,7 @@ export default function MerchRotas() {
                     <User className="h-4 w-4 text-muted-foreground" />
                     <div className="min-w-0">
                       <div className="text-[10px] text-muted-foreground">Promotor</div>
-                      <div className="font-medium truncate">{viewRoute.promoter_name || '—'}</div>
+                      <div className="font-medium truncate">{routePersonLabel(viewRoute) || '—'}</div>
                       {Array.isArray(viewRoute.co_promoters) && viewRoute.co_promoters.length > 0 && (
                         <div className="flex flex-wrap gap-1 mt-1">
                           {viewRoute.co_promoters.map((cp: any) => (

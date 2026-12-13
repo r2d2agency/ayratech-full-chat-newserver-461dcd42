@@ -1,7 +1,9 @@
 import express from 'express';
 import { query } from '../db.js';
+import { routeExecutorReady, routeExecutor } from '../lib/route-executor.js';
 
 const router = express.Router();
+router.use(routeExecutorReady);
 
 router.get('/photo-book/:token', async (req, res) => {
   try {
@@ -71,7 +73,7 @@ router.get('/photo-book/:token', async (req, res) => {
           LEFT JOIN merch_categories pc2 ON pc2.id=rp.category_id
           LEFT JOIN pdvs p2 ON p2.id=r.pdv_id
           LEFT JOIN merch_brands b2 ON b2.id=r.brand_id
-          LEFT JOIN employees e2 ON e2.id=r.promoter_id
+          LEFT JOIN employees e2 ON e2.id=${routeExecutor('r')}
           WHERE rp.id = ANY($1::uuid[])
         ) combined
       `, [photoIds]);
@@ -101,7 +103,7 @@ router.get('/photo-book/:token', async (req, res) => {
           LEFT JOIN merch_categories pc2 ON pc2.id=rp.category_id
           LEFT JOIN pdvs p2 ON p2.id=r.pdv_id
           LEFT JOIN merch_brands b2 ON b2.id=r.brand_id
-          LEFT JOIN employees e2 ON e2.id=r.promoter_id
+          LEFT JOIN employees e2 ON e2.id=${routeExecutor('r')}
           WHERE rp.id = ANY($1::uuid[])`, [photoIds]);
         photosRows = [...photosRows, ...r2.rows];
       } catch(_) {}

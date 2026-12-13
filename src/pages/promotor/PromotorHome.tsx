@@ -280,6 +280,8 @@ export default function PromotorHome() {
     if (!todayRoutes.length) return [];
     const pdvMap: Record<string, { pdv_id: string; pdv_name: string; slot_key: string; route_id?: string; routes: any[] }> = {};
     todayRoutes.forEach((r: any) => {
+      // Rota aberta por outra pessoa (apoio/titular): o checkout é dela.
+      if (r.executed_by_other) return;
       const slot = routeSlotKey(r);
       const key = `${r.pdv_id}::${slot}`;
       if (!pdvMap[key]) pdvMap[key] = { pdv_id: r.pdv_id, pdv_name: r.pdv_name, slot_key: slot, routes: [] };
@@ -1487,7 +1489,7 @@ export default function PromotorHome() {
                 {todayRoutes.map((r: any) => {
                   // "Aguardando checkout" é por SLOT: a visita das 07:00 não
                   // encerra a das 13:00, mesmo no mesmo PDV.
-                  const isAwaitingCheckout = r.status === 'completed' && !hasCheckoutForSlot(pdvVisits, r);
+                  const isAwaitingCheckout = r.status === 'completed' && !r.executed_by_other && !hasCheckoutForSlot(pdvVisits, r);
                   const displayStatus = isAwaitingCheckout ? 'awaiting_checkout' : routeDisplayStatus(r);
                   
                   return (
@@ -1541,6 +1543,7 @@ export default function PromotorHome() {
                             </Badge>
                           </div>
                           <div className="flex items-center gap-3 text-xs text-muted-foreground mt-0.5">
+                            {r.promoter_role === 'apoio' && <Badge variant="outline" className="text-[9px]">Apoio</Badge>}
                             <span>{r.brand_name}</span>
                             <span>{r.scheduled_time?.slice(0, 5) || '--:--'}</span>
                             <span>{r.product_count || 0} itens</span>

@@ -5,10 +5,12 @@ import { query } from '../db.js';
 import { logError } from '../logger.js';
 import { ensureExtraManagersColumn, managedBy } from '../lib/employee-managers.js';
 import { setRequestContext } from '../request-context.js';
+import { routeExecutorReady } from '../lib/route-executor.js';
 
 const router = express.Router();
 // Supervisores adicionais do colaborador (employees.extra_manager_ids)
 router.use(async (_req, _res, next) => { await ensureExtraManagersColumn(); next(); });
+router.use(routeExecutorReady);
 
 export const authenticateSupervisor = async (req, res, next) => {
   const authHeader = req.headers.authorization;
@@ -131,11 +133,12 @@ router.get('/routes', authenticateSupervisor, async (req, res) => {
       allowedPromoters = [promoter_id];
     }
     const params = [req.organizationId];
-    let sql = `SELECT r.*, COALESCE(r.progress_pct, 0) as progress_pct, e.full_name as promoter_name, p.name as pdv_name, p.city as pdv_city, p.address as pdv_address, p.latitude as pdv_latitude, p.longitude as pdv_longitude, b.name as brand_name,
+    let sql = `SELECT r.*, COALESCE(r.progress_pct, 0) as progress_pct, e.full_name as promoter_name, ex.full_name as executor_name, p.name as pdv_name, p.city as pdv_city, p.address as pdv_address, p.latitude as pdv_latitude, p.longitude as pdv_longitude, b.name as brand_name,
                COALESCE(pc.total_products, 0)::int as total_products,
                COALESCE(pc.completed_products, 0)::int as completed_products
                FROM merch_routes r
                LEFT JOIN employees e ON e.id = r.promoter_id
+               LEFT JOIN employees ex ON ex.id = r.executor_id
                LEFT JOIN pdvs p ON p.id = r.pdv_id
                LEFT JOIN merch_brands b ON b.id = r.brand_id
                LEFT JOIN LATERAL (
@@ -144,7 +147,7 @@ router.get('/routes', authenticateSupervisor, async (req, res) => {
                  FROM route_product_executions rpe
                  WHERE rpe.route_id = r.id
                ) pc ON true
-               WHERE r.organization_id = $1 AND r.promoter_id = ANY($2::uuid[])`;
+               WHERE r.organization_id = $1 AND (r.promoter_id = ANY($2::uuid[]) OR r.executor_id = ANY($2::uuid[]))`;
     params.push(allowedPromoters);
     let idx = 3;
     if (date_from && date_to) {

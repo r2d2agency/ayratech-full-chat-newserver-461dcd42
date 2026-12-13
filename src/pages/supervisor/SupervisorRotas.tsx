@@ -1,3 +1,4 @@
+import { routePersonLabel } from "@/lib/route-executor";
 import { useState, useMemo } from 'react';
 import { SupervisorLayout } from './SupervisorLayout';
 import { Card, CardContent } from '@/components/ui/card';
@@ -134,7 +135,7 @@ export default function SupervisorRotas() {
                 </div>
                 <div className="flex items-center gap-2 text-xs text-muted-foreground flex-wrap">
                   <MapPin className="h-3 w-3" />{r.pdv_city}
-                  <User className="h-3 w-3" />{r.promoter_name}
+                  <User className="h-3 w-3" />{routePersonLabel(r)}
                   <Clock className="h-3 w-3" />{String(r.visit_date).slice(0, 10)}
                 </div>
                 <span className={`text-[10px] px-2 py-0.5 rounded-full inline-flex ${STATUS_COLORS[routeDisplayStatus(r)] || 'bg-muted text-muted-foreground'}`}>

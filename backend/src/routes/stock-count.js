@@ -421,7 +421,7 @@ router.get('/route/:route_id', authenticate, async (req, res) => {
           `INSERT INTO stock_count_executions
            (organization_id, route_id, brand_id, pdv_id, promoter_id, rule_id, status, week_start, week_end)
            VALUES ($1,$2,$3,$4,$5,$6,'pending',$7,$8) RETURNING *`,
-          [orgId, routeId, rule.brand_id, routeRow.pdv_id, routeRow.promoter_id, rule.id, weekStart, weekEnd]
+          [orgId, routeId, rule.brand_id, routeRow.pdv_id, req.employeeId || routeRow.promoter_id, rule.id, weekStart, weekEnd]
         )).rows[0];
       } else {
         // Self-heal: if marked justified/postponed but no actual record exists, revert to pending
@@ -504,7 +504,9 @@ router.post('/execute', authenticate, async (req, res) => {
   try {
     await ensureTables();
     const orgId = await getOrgId(req);
-    const { route_id, brand_id, pdv_id, promoter_id, items } = req.body;
+    const { route_id, brand_id, pdv_id, items } = req.body;
+    // Pelo app, a contagem é de quem está logado (titular ou apoio).
+    const promoter_id = req.employeeId || req.body.promoter_id;
 
     // Find existing exec in this route+brand+pdv, else create one for current week
     let exec = (await query(
@@ -523,6 +525,8 @@ router.post('/execute', authenticate, async (req, res) => {
          (organization_id, route_id, brand_id, pdv_id, promoter_id, status, week_start, week_end, started_at)
          VALUES ($1,$2,$3,$4,$5,'in_progress',$6,$7,NOW()) RETURNING *`,
         [orgId, route_id, brand_id, pdv_id, promoter_id, start, end])).rows[0];
+    } else if (req.employeeId && exec.promoter_id !== req.employeeId) {
+      await query('UPDATE stock_count_executions SET promoter_id=$2 WHERE id=$1', [exec.id, req.employeeId]);
     }
 
     for (const it of (items || [])) {

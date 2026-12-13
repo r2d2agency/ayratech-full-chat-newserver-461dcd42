@@ -16,6 +16,7 @@ import { DEFAULT_ENTRY, DEFAULT_EXIT, formatHHMM } from '../lib/time-calc.js';
 import { routeSlotKey, describeRouteWindow, computeRouteWindow, instantToSaoPauloMinutes, normalizeTimeToHHMM, NO_SLOT } from '../lib/route-time-window.js';
 import { readCheckinWindowConfig } from '../lib/checkin-window-config.js';
 import { resolveOfflineInstant } from '../lib/offline-instant.js';
+import { canWorkRoute } from '../lib/route-executor.js';
 
 const hhmmOf = (minutes) => (minutes == null ? null : formatHHMM(minutes));
 
@@ -527,6 +528,9 @@ router.get('/home', authenticatePromotor, async (req, res) => {
     const checkinWindowConfig = await readCheckinWindowConfig(orgRow.rows[0]?.organization_id || null);
     for (const r of todayRoutes) {
       r.slot_key = routeSlotKey(r);
+      // Outra pessoa abriu esta rota (o apoio no lugar do titular, ou o
+      // contrário): o checkout da loja é dela, não de quem está vendo.
+      r.executed_by_other = !!r.checkin_at && String(r.executor_id || r.promoter_id) !== String(empId);
       r.time_window = describeRouteWindow(r, { toleranceMin: checkinWindowConfig.tolerance_minutes });
       // `enforced` diz ao app se a organização está aplicando a regra — com a
       // opção desligada o app não deve avisar nada ao promotor.
@@ -867,7 +871,7 @@ router.post('/punch', authenticatePromotor, async (req, res) => {
     if (!employee?.punch_without_active_route) {
       try {
         const todayRoutes = await query(
-          `SELECT COUNT(*) as cnt FROM merch_routes WHERE promoter_id = $1 AND visit_date = $2 AND status NOT IN ('cancelled','canceled')`,
+          `SELECT COUNT(*) as cnt FROM merch_routes r WHERE ${canWorkRoute('r', '$1')} AND r.visit_date = $2 AND r.status NOT IN ('cancelled','canceled')`,
           [req.employeeId, today]
         );
         const hasDailyAssignment = await query(

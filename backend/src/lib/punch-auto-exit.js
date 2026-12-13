@@ -13,6 +13,7 @@ import { query } from '../db.js';
 import { logWarn, logInfo } from '../logger.js';
 import { resolveDaySchedule, normalizeDow } from './work-schedule.js';
 import { PUNCH_ON_CHECKIN_SETTING_KEY } from './punch-on-checkin-config.js';
+import { ensureRouteExecutorColumn, routeExecutor } from './route-executor.js';
 
 const EXCLUDED_TYPES = ['pj', 'freelance', 'freelancer'];
 
@@ -90,6 +91,8 @@ async function notify(orgId, employeeId, title, message, referenceType) {
 }
 
 export async function runPunchAutoExit() {
+  // Rota feita pelo apoio conta para o apoio, nunca como saída do titular.
+  await ensureRouteExecutorColumn();
   const orgs = await orgsWithAutoPunch();
   for (const orgId of orgs) {
     let employees;
@@ -140,8 +143,8 @@ export async function runPunchAutoExit() {
         if (nowMin < 0 || nowMin < sched.exit - 30) continue;
 
         const active = await query(
-          `SELECT id FROM merch_routes
-            WHERE promoter_id = $1
+          `SELECT id FROM merch_routes r
+            WHERE ${routeExecutor('r')} = $1
               AND visit_date = (NOW() AT TIME ZONE 'America/Sao_Paulo')::date
               AND status = 'in_progress'
             LIMIT 1`,
@@ -176,8 +179,8 @@ export async function runPunchAutoExit() {
         // Sem rota ativa: último checkout do dia vira a saída.
         const lastCheckout = await query(
           `SELECT checkout_at AS at, checkout_latitude AS lat, checkout_longitude AS lng, pdv_id
-             FROM merch_routes
-            WHERE promoter_id = $1
+             FROM merch_routes r
+            WHERE ${routeExecutor('r')} = $1
               AND visit_date = (NOW() AT TIME ZONE 'America/Sao_Paulo')::date
               AND checkout_at IS NOT NULL
             ORDER BY checkout_at DESC LIMIT 1`,
@@ -188,7 +191,7 @@ export async function runPunchAutoExit() {
           `SELECT rp.captured_at AS at, rp.latitude AS lat, rp.longitude AS lng, r.pdv_id
              FROM route_photos rp
              JOIN merch_routes r ON r.id = rp.route_id
-            WHERE r.promoter_id = $1
+            WHERE ${routeExecutor('r')} = $1
               AND r.visit_date = (NOW() AT TIME ZONE 'America/Sao_Paulo')::date
             ORDER BY rp.captured_at DESC LIMIT 1`,
           [emp.id]
