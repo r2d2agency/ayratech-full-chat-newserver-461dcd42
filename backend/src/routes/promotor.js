@@ -16,7 +16,7 @@ import { DEFAULT_ENTRY, DEFAULT_EXIT, formatHHMM } from '../lib/time-calc.js';
 import { routeSlotKey, describeRouteWindow, computeRouteWindow, instantToSaoPauloMinutes, normalizeTimeToHHMM, NO_SLOT } from '../lib/route-time-window.js';
 import { readCheckinWindowConfig } from '../lib/checkin-window-config.js';
 import { resolveOfflineInstant } from '../lib/offline-instant.js';
-import { canWorkRoute, workedOnRoute } from '../lib/route-executor.js';
+import { canWorkRoute, ensureRouteExecutorColumn, routeExecutor, workedOnRoute } from '../lib/route-executor.js';
 
 const hhmmOf = (minutes) => (minutes == null ? null : formatHHMM(minutes));
 
@@ -921,19 +921,30 @@ router.post('/punch', authenticatePromotor, async (req, res) => {
     }
 
     // 2. Verificar check-in obrigatório (se punch_requires_checkin = true, precisa ter feito check-in num PDV)
+    // Vale qualquer check-in do dia, mesmo com o checkout já feito: no fim da
+    // jornada o promotor fecha a loja e só depois bate a saída. Quem já bateu
+    // ponto hoje também segue — a exigência é para iniciar a jornada.
     if (employee?.punch_requires_checkin) {
       try {
+        await ensureRouteExecutorColumn();
+        const earlierPunches = await query(
+          `SELECT COUNT(*) as cnt FROM time_punches WHERE employee_id = $1
+             AND (punched_at AT TIME ZONE 'America/Sao_Paulo')::date = $2`,
+          [req.employeeId, today]
+        );
         const visitCheckins = await query(
-          `SELECT COUNT(*) as cnt FROM pdv_visits WHERE promoter_id = $1 AND visit_date = $2 AND checkin_at IS NOT NULL AND checkout_at IS NULL`,
+          `SELECT COUNT(*) as cnt FROM pdv_visits WHERE promoter_id = $1 AND visit_date = $2 AND checkin_at IS NOT NULL`,
           [req.employeeId, today]
         );
         const routeCheckins = await query(
-          `SELECT COUNT(*) as cnt FROM merch_routes r WHERE ${canWorkRoute('r', '$1')} AND r.visit_date = $2 AND r.status = 'in_progress' AND r.checkin_at IS NOT NULL`,
+          `SELECT COUNT(*) as cnt FROM merch_routes r WHERE r.visit_date = $2 AND r.checkin_at IS NOT NULL
+             AND (${routeExecutor('r')} = $1 OR (${canWorkRoute('r', '$1')} AND (r.status = 'in_progress' OR ${workedOnRoute('r', '$1')})))`,
           [req.employeeId, today]
         );
         const visitCount = parseInt(visitCheckins.rows[0]?.cnt || 0);
         const routeCountCI = parseInt(routeCheckins.rows[0]?.cnt || 0);
-        if (visitCount === 0 && routeCountCI === 0) {
+        const punchCount = parseInt(earlierPunches.rows[0]?.cnt || 0);
+        if (visitCount === 0 && routeCountCI === 0 && punchCount === 0) {
           return res.status(403).json({
             error: 'Faça o check-in numa loja antes de bater o ponto.',
             code: 'CHECKIN_REQUIRED_BEFORE_PUNCH'
