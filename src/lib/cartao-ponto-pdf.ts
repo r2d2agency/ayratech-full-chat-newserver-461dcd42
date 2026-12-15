@@ -35,7 +35,7 @@ function statusCell(day: CartaoDay) {
       ? ` (CID ${day.medicalCid})${day.medicalHours ? ` - ${day.medicalHours}` : ''}`
       : '';
     s = `Abonado por atestado${detail}`;
-  }
+  } else if (day.absenceType) s = `${day.absenceType} (com batida)`;
   if (day.closed) s = s ? `${s} (fechado)` : 'Período fechado';
   return s;
 }

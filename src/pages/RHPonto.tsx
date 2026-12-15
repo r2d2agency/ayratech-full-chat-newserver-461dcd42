@@ -80,6 +80,8 @@ function statusLabel(day: CartaoDay): string {
     const detail = day.medicalCid ? ` (CID ${day.medicalCid})${day.medicalHours ? ` • ${day.medicalHours}` : ''}` : '';
     return `Abonado por atestado${detail}`;
   }
+  // Batida em dia de férias ou afastamento: o gestor precisa ver os dois
+  if (day.absenceType) return `${day.absenceType} (com batida)`;
   return '';
 }
 
@@ -1046,9 +1048,8 @@ export default function RHPonto() {
                             <TableCell className="text-right text-primary">{day.credit}</TableCell>
                             <TableCell className="text-right text-destructive">{day.debit}</TableCell>
                             <TableCell>
-                              {day.closed
-                                ? <Badge variant="outline" className="text-[10px]">Período fechado</Badge>
-                                : statusLabel(day)}
+                              {statusLabel(day)}
+                              {day.closed && <Badge variant="outline" className={cn("text-[10px]", statusLabel(day) && "ml-1")}>Período fechado</Badge>}
                             </TableCell>
                             <TableCell>
                               <Button variant="ghost" size="sm" className="h-7 px-2" onClick={() => openCartaoDay(day)} title={day.closed ? 'Período fechado — reabra o mês para corrigir' : 'Corrigir batidas'}>

@@ -1610,6 +1610,7 @@ async function getCartaoTableCapabilities() {
     schedules: !missing.includes('escalas'),
     holidays: !missing.includes('feriados'),
     absences: !missing.includes('afastamentos'),
+    vacations: await has('rh_vacations'),
     missing,
   };
   return cartaoTableCaps;
@@ -1697,6 +1698,22 @@ async function queryCartaoDays({ employeeId, orgId, start, end, capabilities }) 
           LIMIT 1
        ) a ON true` : '';
 
+  // Férias lançadas no RH (aba Férias). Valem em todos os dias corridos do
+  // período; só as canceladas ficam de fora.
+  const vacationSql = capabilities.vacations ? `
+       LEFT JOIN LATERAL (
+         SELECT 'Férias'::text AS label
+           FROM rh_vacations v
+          WHERE v.employee_id = $1
+            AND d.dt::date BETWEEN v.start_date AND v.end_date
+            AND COALESCE(v.status, 'agendada') <> 'cancelada'
+          LIMIT 1
+       ) vac ON true` : '';
+  const absenceTypes = [
+    capabilities.vacations ? 'vac.label' : null,
+    capabilities.absences ? `CASE WHEN lower(a.absence_type) IN ('ferias', 'férias') THEN 'Férias' ELSE a.absence_type END` : null,
+  ].filter(Boolean);
+
   const medicalSql = `
        LEFT JOIN LATERAL (
          SELECT mc.cid_code, mc.absence_start, mc.absence_end, mc.absence_hours, mc.is_partial
@@ -1719,7 +1736,7 @@ async function queryCartaoDays({ employeeId, orgId, start, end, capabilities }) 
        sched.pattern,
        sched.schedule_name,
        h.name AS holiday_name,
-       a.absence_type,
+       ${absenceTypes.length ? `COALESCE(${absenceTypes.join(', ')})` : 'NULL'} AS absence_type,
        mc.cid_code AS medical_cid,
        mc.absence_hours AS medical_hours,
        mc.is_partial AS medical_partial,
@@ -1737,6 +1754,7 @@ async function queryCartaoDays({ employeeId, orgId, start, end, capabilities }) 
      ${schedSql}
      ${holidaySql}
      ${absenceSql}
+     ${vacationSql}
      ${medicalSql}
     ORDER BY d.dt`,
     [employeeId, orgId, start, end]
@@ -2301,7 +2319,8 @@ router.get('/punch-divergences', async (req, res) => {
     // Find employees who didn't punch on workdays + incomplete punch sequences
     const divergences = [];
 
-    // 1. Employees with no punches on workdays
+    // 1. Employees with no punches on workdays (férias não são divergência)
+    const { vacations: hasVacations } = await getCartaoTableCapabilities();
     const noPunch = await query(`
       SELECT e.id, e.full_name, e.work_schedule, d.dt::date as missing_date
       FROM employees e
@@ -2317,6 +2336,10 @@ router.get('/punch-divergences', async (req, res) => {
         AND NOT EXISTS (
           SELECT 1 FROM employee_absences ea WHERE ea.employee_id = e.id AND d.dt::date BETWEEN ea.start_date AND ea.end_date
         )
+        ${hasVacations ? `AND NOT EXISTS (
+          SELECT 1 FROM rh_vacations v WHERE v.employee_id = e.id AND d.dt::date BETWEEN v.start_date AND v.end_date
+            AND COALESCE(v.status, 'agendada') <> 'cancelada'
+        )` : ''}
       ORDER BY d.dt DESC, e.full_name
       LIMIT 100
     `, [orgId, sd, ed]);
