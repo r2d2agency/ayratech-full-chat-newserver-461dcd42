@@ -9,69 +9,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { FileSpreadsheet, Upload, Download, Check, X, AlertCircle, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { EMPLOYEE_FIELDS, autoMapColumns, normalizeEmployeeRow } from "@/lib/employee-import";
 import * as XLSX from "xlsx";
-
-const UF_MAP: Record<string, string> = {
-  'ACRE':'AC','ALAGOAS':'AL','AMAPA':'AP','AMAZONAS':'AM','BAHIA':'BA',
-  'CEARA':'CE','DISTRITO FEDERAL':'DF','ESPIRITO SANTO':'ES','GOIAS':'GO',
-  'MARANHAO':'MA','MATO GROSSO':'MT','MATO GROSSO DO SUL':'MS',
-  'MINAS GERAIS':'MG','PARA':'PA','PARAIBA':'PB','PARANA':'PR',
-  'PERNAMBUCO':'PE','PIAUI':'PI','RIO DE JANEIRO':'RJ',
-  'RIO GRANDE DO NORTE':'RN','RIO GRANDE DO SUL':'RS','RONDONIA':'RO',
-  'RORAIMA':'RR','SANTA CATARINA':'SC','SAO PAULO':'SP','SERGIPE':'SE',
-  'TOCANTINS':'TO',
-};
-
-function normalizeUF(val: string): string {
-  if (!val) return "";
-  const s = val.trim().toUpperCase();
-  if (s.length <= 2) return s;
-  const normalized = s.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-  return UF_MAP[normalized] || s.substring(0, 2);
-}
-
-const EMPLOYEE_FIELDS = [
-  { key: "full_name", label: "Nome Completo", required: true, aliases: ["nome", "nome completo", "colaborador"] },
-  { key: "social_name", label: "Nome Social", aliases: ["nome social"] },
-  { key: "cpf", label: "CPF", aliases: ["cpf"] },
-  { key: "rg", label: "RG", aliases: ["rg", "identidade"] },
-  { key: "pis_pasep", label: "PIS/PASEP", aliases: ["pis", "pasep", "pis pasep", "pis/pasep", "nis"] },
-  { key: "birth_date", label: "Data Nascimento", aliases: ["data nascimento", "data_nascimento", "dt nascimento", "nascimento"] },
-  { key: "gender", label: "Gênero", aliases: ["genero", "gênero", "sexo"] },
-  { key: "marital_status", label: "Estado Civil", aliases: ["estado civil", "estado_civil"] },
-  { key: "skin_color", label: "Cor / Raça", aliases: ["cor", "raca", "raça", "cor raca", "etnia"] },
-  { key: "voter_id", label: "Título Eleitoral", aliases: ["titulo eleitoral", "titulo_eleitoral", "título eleitoral", "titulo de eleitor", "titulo"] },
-  { key: "voter_zone", label: "Zona Eleitoral", aliases: ["zona", "zona eleitoral"] },
-  { key: "voter_section", label: "Seção Eleitoral", aliases: ["secao", "seção", "secao eleitoral", "seção eleitoral"] },
-  { key: "email", label: "E-mail", aliases: ["email", "e-mail", "e_mail"] },
-  { key: "phone", label: "Telefone", aliases: ["telefone", "celular", "fone", "whatsapp", "tel"] },
-  { key: "phone2", label: "Telefone 2", aliases: ["telefone 2", "telefone2", "celular 2"] },
-  { key: "address", label: "Endereço (Rua)", aliases: ["endereco", "endereço", "rua", "logradouro"] },
-  { key: "address_number", label: "Número", aliases: ["numero", "número", "nº", "no"] },
-  { key: "complement", label: "Complemento", aliases: ["complemento", "compl"] },
-  { key: "neighborhood", label: "Bairro", aliases: ["bairro"] },
-  { key: "city", label: "Cidade", aliases: ["cidade", "municipio", "município"] },
-  { key: "state", label: "UF", aliases: ["uf", "estado"] },
-  { key: "zip_code", label: "CEP", aliases: ["cep"] },
-  { key: "registration_number", label: "Matrícula", aliases: ["matricula", "matrícula"] },
-  { key: "worker_profile", label: "Perfil (administrativo/supervisor/promotor/operacional)", aliases: ["perfil"] },
-  { key: "employment_type", label: "Vínculo (clt/pj/freelancer/temporario/estagiario/aprendiz)", aliases: ["vinculo", "vínculo", "tipo contrato"] },
-  { key: "position", label: "Cargo", aliases: ["cargo", "funcao", "função"] },
-  { key: "salary", label: "Salário", aliases: ["salario", "salário", "salario mensal", "salario_mensal", "salário mensal"] },
-  { key: "admission_date", label: "Data Admissão", aliases: ["data admissao", "data_admissao", "data admissão", "admissao", "admissão", "dt admissao"] },
-  { key: "bank_name", label: "Banco", aliases: ["banco"] },
-  { key: "bank_agency", label: "Agência", aliases: ["agencia", "agência"] },
-  { key: "bank_account", label: "Conta", aliases: ["conta"] },
-  { key: "bank_account_type", label: "Tipo Conta", aliases: ["tipo conta", "tipo_conta"] },
-  { key: "ctps_number", label: "CTPS", aliases: ["ctps", "carteira trabalho"] },
-  { key: "cnpj", label: "CNPJ (PJ)", aliases: ["cnpj"] },
-  { key: "company_name", label: "Razão Social (PJ)", aliases: ["razao social", "razão social"] },
-  { key: "status", label: "Status (ativo/afastado/ferias/desligado/suspenso)", aliases: ["status", "situacao", "situação"] },
-];
-
-function normalizeColName(s: string) {
-  return String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, "");
-}
 
 interface ImportRow {
   id: number;
@@ -79,7 +18,10 @@ interface ImportRow {
   mapped: Record<string, string>;
   selected: boolean;
   errors: string[];
+  warnings: string[];
 }
+
+interface ImportFailure { id: number; name: string; reason: string }
 
 interface Props {
   open: boolean;
@@ -87,17 +29,21 @@ interface Props {
   employees: any[];
   departments: any[];
   branches: any[];
-  onImport: (rows: Record<string, any>[]) => Promise<void>;
+  /** Grava um colaborador; a rejeição traz o motivo da recusa. */
+  onImport: (row: Record<string, any>) => Promise<unknown>;
+  /** Chamado uma vez no fim, para atualizar a lista. */
+  onImported: () => void;
 }
 
-export function EmployeeImportExportDialog({ open, onOpenChange, employees, departments, branches, onImport }: Props) {
-  const [mode, setMode] = useState<"choose" | "import-upload" | "import-mapping" | "import-preview" | "importing">("choose");
+export function EmployeeImportExportDialog({ open, onOpenChange, employees, departments, branches, onImport, onImported }: Props) {
+  const [mode, setMode] = useState<"choose" | "import-upload" | "import-mapping" | "import-preview" | "importing" | "import-result">("choose");
   const [columns, setColumns] = useState<string[]>([]);
   const [rawRows, setRawRows] = useState<Record<string, string>[]>([]);
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [importRows, setImportRows] = useState<ImportRow[]>([]);
   const [importProgress, setImportProgress] = useState(0);
   const [importError, setImportError] = useState<string | null>(null);
+  const [result, setResult] = useState<{ ok: number; failures: ImportFailure[] }>({ ok: 0, failures: [] });
   const fileRef = useRef<HTMLInputElement>(null);
 
   const reset = () => {
@@ -111,6 +57,7 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
   };
 
   const handleClose = (v: boolean) => {
+    if (!v && mode === "importing") return; // fechar no meio esconderia o resultado
     if (!v) reset();
     onOpenChange(v);
   };
@@ -164,25 +111,14 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
 
         const cols = Object.keys(json[0]);
         setColumns(cols);
-        setRawRows(json.map(r => {
+        const rows = json.map(r => {
           const clean: Record<string, string> = {};
           cols.forEach(c => { clean[c] = String(r[c] ?? "").trim(); });
           return clean;
-        }));
+        }).filter(r => Object.values(r).some(Boolean)); // linhas vazias no fim da planilha
+        setRawRows(rows);
 
-        const autoMap: Record<string, string> = {};
-        const colsNorm = cols.map(c => ({ raw: c, norm: normalizeColName(c) }));
-        EMPLOYEE_FIELDS.forEach(f => {
-          // Try alias exact match first
-          const aliases = [f.label, f.key, ...((f as any).aliases || [])].map(normalizeColName);
-          let match = colsNorm.find(c => aliases.includes(c.norm));
-          // Then partial includes
-          if (!match) {
-            match = colsNorm.find(c => aliases.some(a => a && (c.norm === a || c.norm.includes(a) || a.includes(c.norm))));
-          }
-          if (match) autoMap[f.key] = match.raw;
-        });
-        setMapping(autoMap);
+        setMapping(autoMapColumns(cols));
         setMode("import-mapping");
       } catch {
         setImportError("Não foi possível ler a planilha.");
@@ -198,6 +134,7 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
   }, []);
 
   const applyMapping = () => {
+    const seenCpf = new Set<string>();
     const rows: ImportRow[] = rawRows.map((raw, i) => {
       const mapped: Record<string, string> = {};
       EMPLOYEE_FIELDS.forEach(f => {
@@ -205,9 +142,12 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
           mapped[f.key] = raw[mapping[f.key]] || "";
         }
       });
-      const errors: string[] = [];
-      if (!mapped.full_name) errors.push("Nome obrigatório");
-      return { id: i, data: raw, mapped, selected: errors.length === 0, errors };
+      const { values, errors, warnings } = normalizeEmployeeRow(mapped);
+      if (values.cpf) {
+        if (seenCpf.has(values.cpf)) warnings.push("CPF repetido na planilha: vale a última linha");
+        seenCpf.add(values.cpf);
+      }
+      return { id: i, data: raw, mapped: values, selected: errors.length === 0, errors, warnings };
     });
     setImportRows(rows);
     setMode("import-preview");
@@ -217,44 +157,24 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
     const selected = importRows.filter(r => r.selected && r.errors.length === 0);
     if (!selected.length) return;
     setImportError(null);
+    setImportProgress(0);
     setMode("importing");
-    try {
-      const batch: Record<string, any>[] = [];
-      for (const row of selected) {
-        const emp: Record<string, any> = { ...row.mapped };
-        ["birth_date", "admission_date"].forEach(dk => {
-          if (emp[dk]) {
-            const parsed = parseFlexDate(emp[dk]);
-            emp[dk] = parsed || "";
-          }
-        });
-        if (emp.salary) emp.salary = String(emp.salary).replace(/[^\d.,]/g, "").replace(",", ".");
-        if (emp.state) emp.state = normalizeUF(emp.state);
-        if (emp.gender) emp.gender = emp.gender.substring(0, 20);
-        if (emp.zip_code) emp.zip_code = String(emp.zip_code).replace(/[^\d-]/g, "").substring(0, 10);
-        if (!emp.status) emp.status = "ativo";
-        if (!emp.worker_profile) emp.worker_profile = "operacional";
-        if (!emp.employment_type) emp.employment_type = "clt";
-        batch.push(emp);
+    const failures: ImportFailure[] = [];
+    for (let i = 0; i < selected.length; i++) {
+      const row = selected[i];
+      try {
+        await onImport(row.mapped);
+      } catch (error: any) {
+        failures.push({ id: row.id, name: row.mapped.full_name, reason: error?.message || "Erro desconhecido" });
       }
-
-      const chunkSize = 10;
-      let imported = 0;
-      for (let i = 0; i < batch.length; i++) {
-        try {
-          await onImport([batch[i]]);
-        } catch {
-          // skip individual failures, continue importing
-        }
-        imported++;
-        setImportProgress(Math.round((imported / batch.length) * 100));
-      }
-      setImportProgress(100);
-      setTimeout(() => handleClose(false), 1500);
-    } catch (error: any) {
-      setImportError(error?.message || "Não foi possível concluir a importação.");
-      setMode("import-preview");
+      setImportProgress(Math.round(((i + 1) / selected.length) * 100));
     }
+    onImported();
+    // Só as que falharam continuam marcadas, para tentar de novo sem repetir as outras
+    const failed = new Set(failures.map(f => f.id));
+    setImportRows(rows => rows.map(r => ({ ...r, selected: failed.has(r.id) })));
+    setResult({ ok: selected.length - failures.length, failures });
+    setMode("import-result");
   };
 
   const selectedCount = importRows.filter(r => r.selected && r.errors.length === 0).length;
@@ -267,6 +187,7 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
             <FileSpreadsheet className="h-5 w-5" />
             {mode === "choose" ? "Importar / Exportar Colaboradores" :
              mode === "importing" ? "Importando..." :
+             mode === "import-result" ? "Resultado da importação" :
              mode === "import-upload" ? "Upload da Planilha" :
              mode === "import-mapping" ? "Mapeamento de Colunas" : "Pré-visualização"}
           </DialogTitle>
@@ -386,6 +307,10 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
                       <TableCell>
                         {row.errors.length > 0 ? (
                           <Badge variant="destructive" className="gap-1"><AlertCircle className="h-3 w-3" />{row.errors[0]}</Badge>
+                        ) : row.warnings.length > 0 ? (
+                          <div className="space-y-0.5 text-xs text-amber-600">
+                            {row.warnings.map(w => <div key={w}>{w}</div>)}
+                          </div>
                         ) : (
                           <Badge variant="outline" className="gap-1 text-green-600 border-green-200"><Check className="h-3 w-3" />OK</Badge>
                         )}
@@ -408,26 +333,43 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
           <div className="space-y-4 py-8 text-center">
             <Loader2 className="h-10 w-10 animate-spin mx-auto text-primary" />
             <Progress value={importProgress} className="w-full" />
-            <p className="text-sm text-muted-foreground">{importProgress}% concluído</p>
+            <p className="text-sm text-muted-foreground">{importProgress}% concluído. Não feche esta janela.</p>
+          </div>
+        )}
+
+        {mode === "import-result" && (
+          <div className="flex min-h-0 flex-1 flex-col space-y-4">
+            <div className="flex items-center gap-2 text-sm">
+              {result.failures.length === 0 ? <Check className="h-5 w-5 text-green-600" /> : <AlertCircle className="h-5 w-5 text-destructive" />}
+              <p>
+                <strong>{result.ok}</strong> colaborador(es) importado(s)
+                {result.failures.length > 0 && <>, <strong className="text-destructive">{result.failures.length}</strong> com erro. Corrija o motivo abaixo e tente de novo só com estes.</>}
+              </p>
+            </div>
+            {result.failures.length > 0 && (
+              <div className="min-h-0 flex-1 overflow-y-auto rounded-md border">
+                <Table>
+                  <TableHeader>
+                    <TableRow><TableHead>Nome</TableHead><TableHead>Motivo</TableHead></TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {result.failures.map(f => (
+                      <TableRow key={f.id}>
+                        <TableCell className="font-medium">{f.name}</TableCell>
+                        <TableCell className="text-sm text-destructive">{f.reason}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+            <div className="flex justify-between border-t pt-3">
+              {result.failures.length > 0 ? <Button variant="outline" onClick={() => setMode("import-preview")}>Tentar de novo os {result.failures.length}</Button> : <span />}
+              <Button onClick={() => handleClose(false)}>Fechar</Button>
+            </div>
           </div>
         )}
       </DialogContent>
     </Dialog>
   );
-}
-
-function parseFlexDate(val: string): string {
-  if (!val) return "";
-  // Already ISO
-  if (/^\d{4}-\d{2}-\d{2}/.test(val)) return val.slice(0, 10);
-  // DD/MM/YYYY
-  const brMatch = val.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-  if (brMatch) return `${brMatch[3]}-${brMatch[2].padStart(2, "0")}-${brMatch[1].padStart(2, "0")}`;
-  // Excel serial number
-  const num = Number(val);
-  if (!isNaN(num) && num > 10000 && num < 100000) {
-    const d = new Date((num - 25569) * 86400000);
-    return d.toISOString().slice(0, 10);
-  }
-  return val;
 }

@@ -142,6 +142,22 @@ async function autoGeocodeAddress(address, city, state, zip_code, neighborhood, 
   return result.geo;
 }
 
+// Importação em massa: localiza os endereços um por vez, em segundo plano, sem
+// segurar a importação nem sobrecarregar o serviço de mapas.
+let geocodeQueue = Promise.resolve();
+function queueEmployeeGeocode(employeeId, d) {
+  geocodeQueue = geocodeQueue.then(async () => {
+    const geo = await autoGeocodeAddress(d.address, d.city, d.state, d.zip_code, d.neighborhood, d.address_number, d.complement);
+    if (geo) {
+      await query(
+        'UPDATE employees SET home_latitude=$2, home_longitude=$3 WHERE id=$1 AND home_latitude IS NULL AND home_longitude IS NULL',
+        [employeeId, geo.lat, geo.lng]
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }).catch((e) => logError('rh.employees.import_geocode', e, { employee_id: employeeId }));
+}
+
 let holidaysInfraPromise = null;
 const seededHolidayYears = new Set();
 
@@ -552,6 +568,9 @@ router.post('/employees', async (req, res) => {
           for (const [k, v] of Object.entries(d)) {
             if (skipKeys.includes(k) || !EMPLOYEE_UPDATABLE_COLS.has(k)) continue;
             if (v === null || v === undefined || v === '') continue;
+            // Só o que veio no pedido: o valor padrão (salário 0, "operacional",
+            // "ativo") não pode apagar o que já está no cadastro.
+            if (emptyToNull(req.body[k === 'pdv_id' ? 'branch_id' : k]) === null) continue;
             updateFields.push(`${k} = $${pi++}`);
             updateValues.push(v);
           }
@@ -566,7 +585,9 @@ router.post('/employees', async (req, res) => {
     }
 
     // Auto-geocode home address if no coordinates provided
-    if (!d.home_latitude && !d.home_longitude && (d.address || d.city)) {
+    // (na importação em massa isso fica para depois: a busca leva segundos por pessoa)
+    const needsGeocode = !d.home_latitude && !d.home_longitude && (d.address || d.city);
+    if (needsGeocode && !req.body.bulk_import) {
       const geo = await autoGeocodeAddress(d.address, d.city, d.state, d.zip_code, d.neighborhood, d.address_number, d.complement);
       if (geo) { d.home_latitude = geo.lat; d.home_longitude = geo.lng; }
     }
@@ -621,6 +642,7 @@ router.post('/employees', async (req, res) => {
     }
 
     await auditLog(orgId, 'employee', result.rows[0].id, 'create', [{ field: 'full_name', oldVal: null, newVal: d.full_name }], req.userId);
+    if (needsGeocode && req.body.bulk_import) queueEmployeeGeocode(result.rows[0].id, d);
     res.json(result.rows[0]);
 
   } catch (err) {

@@ -19,6 +19,8 @@ import { useToast } from "@/hooks/use-toast";
 import { Switch } from "@/components/ui/switch";
 import { Plus, Search, UserCircle, Building2, FileText, Edit, Trash2, Eye, EyeOff, Users, Loader2, Calendar, Briefcase, X, MapPin, UserCog, DollarSign, Gift, Smartphone, KeyRound, Copy, RefreshCw, FileSpreadsheet, UserPlus, UserMinus, Link2, CalendarDays } from "lucide-react";
 import { EmployeeImportExportDialog } from "@/components/rh/EmployeeImportExportDialog";
+import { api } from "@/lib/api";
+import { useQueryClient } from "@tanstack/react-query";
 import { EmployeeOnboardingLinkDialog } from "@/components/rh/EmployeeOnboardingLinkDialog";
 import { useUpload } from "@/hooks/use-upload";
 import { format, differenceInYears, differenceInMonths, differenceInDays, addYears, addMonths } from "date-fns";
@@ -299,6 +301,7 @@ export default function RHColaboradores() {
   const [scheduleId, setScheduleId] = useState<string>("");
   useEffect(() => { setScheduleId(currentSchedule?.schedule_id || ""); }, [currentSchedule?.schedule_id, editId]);
   const createMut = useCreateEmployee();
+  const queryClient = useQueryClient();
   const updateMut = useUpdateEmployee();
   const deleteMut = useDeleteEmployee();
   const syncScheduleMut = useSyncEmployeeSchedule();
@@ -1412,11 +1415,8 @@ export default function RHColaboradores() {
         employees={rawEmployees}
         departments={departments}
         branches={branches}
-        onImport={async (rows) => {
-          for (const row of rows) {
-            await createMut.mutateAsync(row);
-          }
-        }}
+        onImport={(row) => api('/api/rh/employees', { method: 'POST', body: { ...row, bulk_import: true } })}
+        onImported={() => { queryClient.invalidateQueries({ queryKey: ['rh-employees'] }); queryClient.invalidateQueries({ queryKey: ['rh-dashboard'] }); }}
       />
     </MainLayout>
   );
