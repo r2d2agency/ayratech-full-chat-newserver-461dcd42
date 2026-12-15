@@ -1415,8 +1415,16 @@ export default function RHColaboradores() {
         employees={rawEmployees}
         departments={departments}
         branches={branches}
+        positions={positions}
+        schedules={schedules}
+        onCreateDepartment={(name) => createDeptMut.mutateAsync({ name })}
+        onCreatePosition={(name) => createPosMut.mutateAsync({ name })}
         onImport={(row) => api('/api/rh/employees', { method: 'POST', body: { ...row, bulk_import: true } })}
-        onImported={() => { queryClient.invalidateQueries({ queryKey: ['rh-employees'] }); queryClient.invalidateQueries({ queryKey: ['rh-dashboard'] }); }}
+        onImported={() => {
+          for (const key of ['rh-employees', 'rh-dashboard', 'rh-schedules', 'rh-employee-schedule', 'rh-schedule-assignments']) {
+            queryClient.invalidateQueries({ queryKey: [key] });
+          }
+        }}
       />
     </MainLayout>
   );

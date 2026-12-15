@@ -10,6 +10,8 @@ import { Label } from "@/components/ui/label";
 import { FileSpreadsheet, Upload, Download, Check, X, AlertCircle, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { EMPLOYEE_FIELDS, autoMapColumns, normalizeEmployeeRow } from "@/lib/employee-import";
+import { groupValues, resolveChoice, suggestLinks, type LinkChoice, type LinkGroup, type LinkOption, type LinkSuggestion } from "@/lib/import-links";
+import { EmployeeImportLinks, linkOptionLabel } from "@/components/rh/EmployeeImportLinks";
 import * as XLSX from "xlsx";
 
 interface ImportRow {
@@ -21,6 +23,14 @@ interface ImportRow {
   warnings: string[];
 }
 
+type LinkField = "department" | "position" | "schedule";
+interface LinkColumn { groups: LinkGroup[]; suggestions: Record<string, LinkSuggestion>; choices: Record<string, LinkChoice> }
+const NO_LINKS: Record<LinkField, LinkColumn> = {
+  department: { groups: [], suggestions: {}, choices: {} },
+  position: { groups: [], suggestions: {}, choices: {} },
+  schedule: { groups: [], suggestions: {}, choices: {} },
+};
+
 interface ImportFailure { id: number; name: string; reason: string }
 
 interface Props {
@@ -29,21 +39,45 @@ interface Props {
   employees: any[];
   departments: any[];
   branches: any[];
+  positions: LinkOption[];
+  schedules: (LinkOption & { active?: boolean })[];
+  /** Criam o cadastro, ou devolvem o que já existe com o mesmo nome. */
+  onCreateDepartment: (name: string) => Promise<LinkOption>;
+  onCreatePosition: (name: string) => Promise<LinkOption>;
   /** Grava um colaborador; a rejeição traz o motivo da recusa. */
-  onImport: (row: Record<string, any>) => Promise<unknown>;
+  onImport: (row: Record<string, any>) => Promise<{ import_updated?: boolean; schedule_kept?: boolean }>;
   /** Chamado uma vez no fim, para atualizar a lista. */
   onImported: () => void;
 }
 
-export function EmployeeImportExportDialog({ open, onOpenChange, employees, departments, branches, onImport, onImported }: Props) {
-  const [mode, setMode] = useState<"choose" | "import-upload" | "import-mapping" | "import-preview" | "importing" | "import-result">("choose");
+export function EmployeeImportExportDialog({ open, onOpenChange, employees, departments, branches, positions, schedules, onCreateDepartment, onCreatePosition, onImport, onImported }: Props) {
+  const [mode, setMode] = useState<"choose" | "import-upload" | "import-mapping" | "import-links" | "import-preview" | "importing" | "import-result">("choose");
   const [columns, setColumns] = useState<string[]>([]);
   const [rawRows, setRawRows] = useState<Record<string, string>[]>([]);
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [importRows, setImportRows] = useState<ImportRow[]>([]);
   const [importProgress, setImportProgress] = useState(0);
   const [importError, setImportError] = useState<string | null>(null);
-  const [result, setResult] = useState<{ ok: number; failures: ImportFailure[] }>({ ok: 0, failures: [] });
+  const [result, setResult] = useState<{ ok: number; updated: number; scheduleKept: number; failures: ImportFailure[] }>({ ok: 0, updated: 0, scheduleKept: 0, failures: [] });
+  const [links, setLinks] = useState<Record<LinkField, LinkColumn>>(NO_LINKS);
+  const [defaultSchedule, setDefaultSchedule] = useState<LinkChoice>("skip");
+
+  const linkOptions: Record<LinkField, LinkOption[]> = {
+    department: departments, position: positions, schedule: schedules.filter(s => s.active !== false),
+  };
+  /** Cadastro escolhido para o valor da linha: "id:...", "new:..." ou "skip". */
+  const choiceFor = (row: ImportRow, field: LinkField) => {
+    const c = resolveChoice(row.mapped[field], links[field].choices);
+    return field === "schedule" && c === "skip" ? defaultSchedule : c;
+  };
+  const choiceName = (row: ImportRow, field: LinkField) => {
+    const c = choiceFor(row, field);
+    if (c.startsWith("id:")) return linkOptions[field].find(o => o.id === c.slice(3))?.name || "—";
+    if (c.startsWith("new:")) return `${links[field].groups.find(g => g.key === c.slice(4))?.label} (novo)`;
+    return "—";
+  };
+  const setChoice = (field: LinkField) => (key: string, choice: LinkChoice) =>
+    setLinks(l => ({ ...l, [field]: { ...l[field], choices: { ...l[field].choices, [key]: choice } } }));
   const fileRef = useRef<HTMLInputElement>(null);
 
   const reset = () => {
@@ -54,6 +88,8 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
     setImportRows([]);
     setImportProgress(0);
     setImportError(null);
+    setLinks(NO_LINKS);
+    setDefaultSchedule("skip");
   };
 
   const handleClose = (v: boolean) => {
@@ -64,8 +100,10 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
 
   // ========== EXPORT ==========
   const handleExport = () => {
-    const headers = EMPLOYEE_FIELDS.map(f => f.label);
-    const keys = EMPLOYEE_FIELDS.map(f => f.key);
+    // Departamento entra abaixo, pelo nome; a jornada não vem na lista de colaboradores
+    const fields = EMPLOYEE_FIELDS.filter(f => f.key !== "department" && f.key !== "schedule");
+    const headers = fields.map(f => f.label);
+    const keys = fields.map(f => f.key);
     const data = employees.map(emp => {
       const row: Record<string, any> = {};
       keys.forEach((k, i) => {
@@ -135,6 +173,7 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
 
   const applyMapping = () => {
     const seenCpf = new Set<string>();
+    const seenName = new Set<string>();
     const rows: ImportRow[] = rawRows.map((raw, i) => {
       const mapped: Record<string, string> = {};
       EMPLOYEE_FIELDS.forEach(f => {
@@ -146,11 +185,21 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
       if (values.cpf) {
         if (seenCpf.has(values.cpf)) warnings.push("CPF repetido na planilha: vale a última linha");
         seenCpf.add(values.cpf);
+      } else if (values.full_name) {
+        const name = values.full_name.toLowerCase();
+        if (seenName.has(name)) warnings.push("Nome repetido e sem CPF: vale a última linha");
+        seenName.add(name);
       }
       return { id: i, data: raw, mapped: values, selected: errors.length === 0, errors, warnings };
     });
     setImportRows(rows);
-    setMode("import-preview");
+    const column = (field: LinkField): LinkColumn => {
+      const groups = groupValues(rows.map(r => r.mapped[field]));
+      const suggestions = suggestLinks(groups, linkOptions[field], field !== "schedule");
+      return { groups, suggestions, choices: Object.fromEntries(groups.map(g => [g.key, suggestions[g.key].choice])) };
+    };
+    setLinks({ department: column("department"), position: column("position"), schedule: column("schedule") });
+    setMode("import-links");
   };
 
   const doImport = async () => {
@@ -159,11 +208,40 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
     setImportError(null);
     setImportProgress(0);
     setMode("importing");
+    // Primeiro os cadastros novos, uma vez cada; depois as pessoas
+    const createdItems: Record<string, LinkOption> = {};
+    try {
+      for (const field of ["department", "position"] as const) {
+        for (const c of new Set(selected.map(r => choiceFor(r, field)))) {
+          if (!c.startsWith("new:")) continue;
+          const label = links[field].groups.find(g => g.key === c.slice(4))!.label.slice(0, 200);
+          createdItems[field + c] = await (field === "department" ? onCreateDepartment : onCreatePosition)(label);
+        }
+      }
+    } catch (error: any) {
+      setImportError(`Não foi possível criar departamento ou cargo: ${error?.message || "erro desconhecido"}. Nenhum colaborador foi importado.`);
+      setMode("import-preview");
+      return;
+    }
+    const linked = (row: ImportRow, field: LinkField) => {
+      const c = choiceFor(row, field);
+      return c.startsWith("id:") ? linkOptions[field].find(o => o.id === c.slice(3)) : createdItems[field + c];
+    };
+    let updated = 0;
+    let scheduleKept = 0;
     const failures: ImportFailure[] = [];
     for (let i = 0; i < selected.length; i++) {
       const row = selected[i];
       try {
-        await onImport(row.mapped);
+        const { department: _department, schedule: _schedule, position: _position, ...data } = row.mapped;
+        const saved = await onImport({
+          ...data,
+          department_id: linked(row, "department")?.id,
+          position: linked(row, "position")?.name,
+          schedule_id: linked(row, "schedule")?.id,
+        });
+        if (saved?.import_updated) updated++;
+        if (saved?.schedule_kept) scheduleKept++;
       } catch (error: any) {
         failures.push({ id: row.id, name: row.mapped.full_name, reason: error?.message || "Erro desconhecido" });
       }
@@ -173,7 +251,7 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
     // Só as que falharam continuam marcadas, para tentar de novo sem repetir as outras
     const failed = new Set(failures.map(f => f.id));
     setImportRows(rows => rows.map(r => ({ ...r, selected: failed.has(r.id) })));
-    setResult({ ok: selected.length - failures.length, failures });
+    setResult({ ok: selected.length - failures.length, updated, scheduleKept, failures });
     setMode("import-result");
   };
 
@@ -189,6 +267,7 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
              mode === "importing" ? "Importando..." :
              mode === "import-result" ? "Resultado da importação" :
              mode === "import-upload" ? "Upload da Planilha" :
+             mode === "import-links" ? "Departamentos, cargos e jornadas" :
              mode === "import-mapping" ? "Mapeamento de Colunas" : "Pré-visualização"}
           </DialogTitle>
         </DialogHeader>
@@ -257,7 +336,42 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
             </div>
             <div className="flex justify-between border-t pt-3">
               <Button variant="outline" onClick={() => setMode("import-upload")}>Voltar</Button>
-              <Button onClick={applyMapping} disabled={!mapping.full_name}>Pré-visualizar</Button>
+              <Button onClick={applyMapping} disabled={!mapping.full_name}>Continuar</Button>
+            </div>
+          </div>
+        )}
+
+        {mode === "import-links" && (
+          <div className="flex min-h-0 flex-1 flex-col space-y-4">
+            <p className="text-sm text-muted-foreground">
+              À esquerda, o que está na planilha (e em quantas pessoas). À direita, o cadastro que será usado.
+            </p>
+            <div className="min-h-0 flex-1 space-y-6 overflow-y-auto pr-2">
+              <EmployeeImportLinks title="Departamentos" hint="Só é criado o que não existe no cadastro."
+                {...links.department} options={linkOptions.department} canCreate onChange={setChoice("department")} />
+              <EmployeeImportLinks title="Cargos" hint="Só é criado o que não existe no cadastro."
+                {...links.position} options={linkOptions.position} canCreate onChange={setChoice("position")} />
+              <EmployeeImportLinks title="Jornadas" hint="Escolha entre as jornadas cadastradas. Para usar uma nova, cadastre a jornada antes de importar."
+                {...links.schedule} options={linkOptions.schedule} canCreate={false} onChange={setChoice("schedule")} />
+              <section className="space-y-2">
+                <div>
+                  <h3 className="text-sm font-semibold">Jornada para os demais</h3>
+                  <p className="text-xs text-muted-foreground">
+                    Vale para quem não teve a jornada definida acima. Quem já tem jornada no sistema continua com a dele.
+                  </p>
+                </div>
+                <Select value={defaultSchedule} onValueChange={setDefaultSchedule}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="skip">— Deixar sem jornada —</SelectItem>
+                    {linkOptions.schedule.map(s => <SelectItem key={s.id} value={`id:${s.id}`}>{linkOptionLabel(s)}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </section>
+            </div>
+            <div className="flex justify-between border-t pt-3">
+              <Button variant="outline" onClick={() => setMode("import-mapping")}>Voltar</Button>
+              <Button onClick={() => setMode("import-preview")}>Pré-visualizar</Button>
             </div>
           </div>
         )}
@@ -286,6 +400,8 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
                     <TableHead>Nome</TableHead>
                     <TableHead>CPF</TableHead>
                     <TableHead>Cargo</TableHead>
+                    <TableHead>Departamento</TableHead>
+                    <TableHead>Jornada</TableHead>
                     <TableHead>Vínculo</TableHead>
                     <TableHead>Status</TableHead>
                   </TableRow>
@@ -302,7 +418,9 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
                       </TableCell>
                       <TableCell className="font-medium">{row.mapped.full_name || "—"}</TableCell>
                       <TableCell>{row.mapped.cpf || "—"}</TableCell>
-                      <TableCell>{row.mapped.position || "—"}</TableCell>
+                      <TableCell>{choiceName(row, "position")}</TableCell>
+                      <TableCell>{choiceName(row, "department")}</TableCell>
+                      <TableCell>{choiceName(row, "schedule")}</TableCell>
                       <TableCell>{row.mapped.employment_type || "—"}</TableCell>
                       <TableCell>
                         {row.errors.length > 0 ? (
@@ -321,7 +439,7 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
               </Table>
             </div>
             <div className="flex justify-between border-t pt-3">
-              <Button variant="outline" onClick={() => setMode("import-mapping")}>Voltar</Button>
+              <Button variant="outline" onClick={() => setMode("import-links")}>Voltar</Button>
               <Button onClick={doImport} disabled={selectedCount === 0} className="gap-2">
                 <Upload className="h-4 w-4" /> Importar {selectedCount} colaboradores
               </Button>
@@ -346,6 +464,12 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
                 {result.failures.length > 0 && <>, <strong className="text-destructive">{result.failures.length}</strong> com erro. Corrija o motivo abaixo e tente de novo só com estes.</>}
               </p>
             </div>
+            {(result.updated > 0 || result.scheduleKept > 0) && (
+              <div className="text-sm text-muted-foreground">
+                {result.updated > 0 && <p>Já estavam no cadastro e foram atualizados, sem duplicar: {result.updated}.</p>}
+                {result.scheduleKept > 0 && <p>Já tinham outra jornada e continuaram com ela: {result.scheduleKept}.</p>}
+              </div>
+            )}
             {result.failures.length > 0 && (
               <div className="min-h-0 flex-1 overflow-y-auto rounded-md border">
                 <Table>
@@ -364,7 +488,7 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
               </div>
             )}
             <div className="flex justify-between border-t pt-3">
-              {result.failures.length > 0 ? <Button variant="outline" onClick={() => setMode("import-preview")}>Tentar de novo os {result.failures.length}</Button> : <span />}
+              {result.failures.length > 0 ? <Button variant="outline" onClick={() => setMode("import-preview")}>Tentar de novo ({result.failures.length})</Button> : <span />}
               <Button onClick={() => handleClose(false)}>Fechar</Button>
             </div>
           </div>

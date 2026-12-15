@@ -40,6 +40,8 @@ export const EMPLOYEE_FIELDS: EmployeeField[] = [
   { key: "worker_profile", label: "Perfil (administrativo/supervisor/promotor/operacional)", aliases: ["perfil"] },
   { key: "employment_type", label: "Vínculo (clt/pj/freelancer/temporario/estagiario/aprendiz)", aliases: ["vinculo", "tipo contrato", "tipo vinculo", "regime", "contratacao"] },
   { key: "position", label: "Cargo", max: 255, aliases: ["cargo", "funcao"] },
+  { key: "department", label: "Departamento", max: 255, aliases: ["departamento", "depto", "setor", "area"] },
+  { key: "schedule", label: "Jornada / Escala", max: 120, aliases: ["jornada", "escala", "jornada trabalho", "escala trabalho", "horario trabalho", "turno"] },
   { key: "salary", label: "Salário", aliases: ["salario", "salario mensal", "salario base"] },
   { key: "admission_date", label: "Data Admissão", aliases: ["data admissao", "admissao", "dt admissao"] },
   { key: "bank_name", label: "Banco", max: 100, aliases: ["banco"] },

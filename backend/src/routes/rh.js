@@ -4,6 +4,7 @@ import { ensureExtraManagersColumn, normalizeManagerIds } from '../lib/employee-
 import { authenticate } from '../middleware/auth.js';
 import { callAI } from '../lib/ai-caller.js';
 import { logInfo, logError } from '../logger.js';
+import { findByName } from '../lib/name-key.js';
 import {
   TZ,
   DEFAULT_ENTRY,
@@ -156,6 +157,43 @@ function queueEmployeeGeocode(employeeId, d) {
     }
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }).catch((e) => logError('rh.employees.import_geocode', e, { employee_id: employeeId }));
+}
+
+// Importação em massa: quem já foi importado sem CPF é reconhecido pelo nome,
+// para importar a mesma planilha de novo não duplicar ninguém. Nome igual com
+// outro CPF é outra pessoa.
+async function findImportedByName(orgId, fullName, cpfDigits) {
+  const { rows } = await query(
+    `SELECT id FROM employees
+      WHERE organization_id = $1
+        AND LOWER(REGEXP_REPLACE(BTRIM(full_name), '\\s+', ' ', 'g')) = LOWER(REGEXP_REPLACE(BTRIM($2::text), '\\s+', ' ', 'g'))
+        AND ($3::text = '' OR COALESCE(REGEXP_REPLACE(cpf, '\\D', '', 'g'), '') = '')
+      LIMIT 2`,
+    [orgId, fullName, cpfDigits]
+  );
+  if (rows.length > 1) throw new Error('Há mais de um colaborador com este nome no cadastro. Coloque o CPF na planilha.');
+  return rows[0] || null;
+}
+
+// Importação em massa: vincula a jornada a quem ainda não tem. A vigência começa
+// na admissão, para o cartão de ponto já calcular os dias anteriores. Devolve
+// true quando a pessoa já tinha outra jornada, que é mantida.
+async function linkImportedSchedule(orgId, employeeId, scheduleId) {
+  const sched = await query('SELECT id FROM work_schedules WHERE id = $1 AND organization_id = $2', [scheduleId, orgId]);
+  if (!sched.rows[0]) throw new Error('Jornada não encontrada');
+  const current = await query(
+    'SELECT schedule_id FROM employee_schedules WHERE employee_id = $1 AND organization_id = $2 AND active = true ORDER BY start_date DESC LIMIT 1',
+    [employeeId, orgId]
+  );
+  if (current.rows[0]) return current.rows[0].schedule_id !== scheduleId;
+  await query(
+    `INSERT INTO employee_schedules (organization_id, employee_id, schedule_id, start_date)
+     SELECT e.organization_id, e.id, $2, COALESCE(e.admission_date, (NOW() AT TIME ZONE 'America/Sao_Paulo')::date)
+       FROM employees e WHERE e.id = $1`,
+    [employeeId, scheduleId]
+  );
+  await syncEmployeeScheduleWithId(employeeId, scheduleId);
+  return false;
 }
 
 let holidaysInfraPromise = null;
@@ -550,44 +588,54 @@ router.post('/employees', async (req, res) => {
 
     if (!d.full_name) return res.status(400).json({ error: 'Nome do colaborador é obrigatório' });
 
+    const bulkImport = req.body.bulk_import === true;
+    const respond = async (employee, updated) => {
+      if (!bulkImport) return res.json(employee);
+      const scheduleKept = req.body.schedule_id ? await linkImportedSchedule(orgId, employee.id, req.body.schedule_id) : false;
+      return res.json({ ...employee, import_updated: updated, schedule_kept: scheduleKept });
+    };
+    if (bulkImport && d.department_id) {
+      const dept = await query('SELECT id FROM rh_departments WHERE id = $1 AND organization_id = $2', [d.department_id, orgId]);
+      if (!dept.rows[0]) return res.status(400).json({ error: 'Departamento não encontrado' });
+    }
+
     // Upsert: se CPF existir na mesma org, atualiza em vez de duplicar
-    if (d.cpf) {
-      const cleanCpf = String(d.cpf).replace(/\D/g, '');
-      if (cleanCpf.length >= 11) {
-        const existing = await query(
-          `SELECT id FROM employees WHERE organization_id = $1 AND REPLACE(REPLACE(REPLACE(cpf, '.', ''), '-', ''), ' ', '') = $2 LIMIT 1`,
-          [orgId, cleanCpf]
-        );
-        if (existing.rows[0]) {
-          // Atualiza o existente com os novos dados
-          const empId = existing.rows[0].id;
-          const updateFields = [];
-          const updateValues = [];
-          let pi = 1;
-          const skipKeys = ['organization_id', 'created_by', 'salary_items', 'benefits'];
-          for (const [k, v] of Object.entries(d)) {
-            if (skipKeys.includes(k) || !EMPLOYEE_UPDATABLE_COLS.has(k)) continue;
-            if (v === null || v === undefined || v === '') continue;
-            // Só o que veio no pedido: o valor padrão (salário 0, "operacional",
-            // "ativo") não pode apagar o que já está no cadastro.
-            if (emptyToNull(req.body[k === 'pdv_id' ? 'branch_id' : k]) === null) continue;
-            updateFields.push(`${k} = $${pi++}`);
-            updateValues.push(v);
-          }
-          if (updateFields.length) {
-            updateValues.push(empId);
-            await query(`UPDATE employees SET ${updateFields.join(', ')}, updated_at = NOW() WHERE id = $${pi}`, updateValues);
-          }
-          const updated = await query(`SELECT * FROM employees WHERE id = $1`, [empId]);
-          return res.json(updated.rows[0]);
+    const cleanCpf = String(d.cpf || '').replace(/\D/g, '');
+    if (cleanCpf.length >= 11 || bulkImport) {
+      const byCpf = cleanCpf.length < 11 ? null : (await query(
+        `SELECT id FROM employees WHERE organization_id = $1 AND REPLACE(REPLACE(REPLACE(cpf, '.', ''), '-', ''), ' ', '') = $2 LIMIT 1`,
+        [orgId, cleanCpf]
+      )).rows[0];
+      const found = byCpf || (bulkImport ? await findImportedByName(orgId, d.full_name, cleanCpf) : null);
+      if (found) {
+        // Atualiza o existente com os novos dados
+        const empId = found.id;
+        const updateFields = [];
+        const updateValues = [];
+        let pi = 1;
+        const skipKeys = ['organization_id', 'created_by', 'salary_items', 'benefits'];
+        for (const [k, v] of Object.entries(d)) {
+          if (skipKeys.includes(k) || !EMPLOYEE_UPDATABLE_COLS.has(k)) continue;
+          if (v === null || v === undefined || v === '') continue;
+          // Só o que veio no pedido: o valor padrão (salário 0, "operacional",
+          // "ativo") não pode apagar o que já está no cadastro.
+          if (emptyToNull(req.body[k === 'pdv_id' ? 'branch_id' : k]) === null) continue;
+          updateFields.push(`${k} = $${pi++}`);
+          updateValues.push(v);
         }
+        if (updateFields.length) {
+          updateValues.push(empId);
+          await query(`UPDATE employees SET ${updateFields.join(', ')}, updated_at = NOW() WHERE id = $${pi}`, updateValues);
+        }
+        const updated = await query(`SELECT * FROM employees WHERE id = $1`, [empId]);
+        return await respond(updated.rows[0], true);
       }
     }
 
     // Auto-geocode home address if no coordinates provided
     // (na importação em massa isso fica para depois: a busca leva segundos por pessoa)
     const needsGeocode = !d.home_latitude && !d.home_longitude && (d.address || d.city);
-    if (needsGeocode && !req.body.bulk_import) {
+    if (needsGeocode && !bulkImport) {
       const geo = await autoGeocodeAddress(d.address, d.city, d.state, d.zip_code, d.neighborhood, d.address_number, d.complement);
       if (geo) { d.home_latitude = geo.lat; d.home_longitude = geo.lng; }
     }
@@ -642,8 +690,8 @@ router.post('/employees', async (req, res) => {
     }
 
     await auditLog(orgId, 'employee', result.rows[0].id, 'create', [{ field: 'full_name', oldVal: null, newVal: d.full_name }], req.userId);
-    if (needsGeocode && req.body.bulk_import) queueEmployeeGeocode(result.rows[0].id, d);
-    res.json(result.rows[0]);
+    if (needsGeocode && bulkImport) queueEmployeeGeocode(result.rows[0].id, d);
+    await respond(result.rows[0], false);
 
   } catch (err) {
     logError('rh.employees.create', err, { body: req.body });
@@ -2748,6 +2796,11 @@ router.get('/rh-departments', async (req, res) => {
 router.post('/rh-departments', async (req, res) => {
   try {
     const orgId = req.body.organization_id || await getUserOrgId(req.userId);
+    // Nome que já existe (mesmo com acento ou maiúscula diferente): devolve o cadastro atual
+    const branchId = req.body.branch_id || null;
+    const current = await query('SELECT * FROM rh_departments WHERE organization_id = $1 ORDER BY created_at', [orgId]);
+    const same = findByName(branchId ? current.rows.filter((r) => r.branch_id === branchId) : current.rows, req.body.name);
+    if (same) return res.json(same);
     const result = await query(`INSERT INTO rh_departments (organization_id, name, branch_id) VALUES ($1,$2,$3) RETURNING *`,
       [orgId, req.body.name, req.body.branch_id || null]);
     res.json(result.rows[0]);
@@ -2805,6 +2858,9 @@ router.post('/positions', async (req, res) => {
       description TEXT,
       created_at TIMESTAMPTZ DEFAULT NOW()
     )`);
+    const current = await query('SELECT * FROM rh_positions WHERE organization_id = $1 ORDER BY created_at', [orgId]);
+    const same = findByName(current.rows, req.body.name);
+    if (same) return res.json(same);
     const result = await query(
       `INSERT INTO rh_positions (organization_id, name, department_id, description) VALUES ($1,$2,$3,$4) RETURNING *`,
       [orgId, req.body.name, req.body.department_id || null, req.body.description || null]
