@@ -550,7 +550,7 @@ export function useCreateVacation() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (data: any) => api<any>('/api/rh/vacations', { method: 'POST', body: data }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['rh-vacations'] }); qc.invalidateQueries({ queryKey: ['rh-dashboard'] }); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['rh-vacations'] }); qc.invalidateQueries({ queryKey: ['rh-employees'] }); qc.invalidateQueries({ queryKey: ['rh-dashboard'] }); },
   });
 }
 

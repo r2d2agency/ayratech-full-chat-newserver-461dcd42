@@ -775,6 +775,19 @@ app.listen(PORT, () => {
     }, { timezone: 'America/Sao_Paulo' });
     console.log('🕔 Punch auto-exit started - checks every minute');
 
+    // Férias: começa as agendadas e encerra as que acabaram - daily, e logo após subir
+    const syncVacations = async () => {
+      try {
+        const { syncVacationStatuses } = await import('./lib/vacation-status.js');
+        await syncVacationStatuses();
+      } catch (error) {
+        console.error('🌴 [CRON] Error syncing vacations:', error);
+      }
+    };
+    cron.schedule('5 0 * * *', syncVacations, { timezone: 'America/Sao_Paulo' });
+    setTimeout(syncVacations, 60 * 1000);
+    console.log('🌴 Vacation status sync started - runs daily at 0:05 AM');
+
     // Rotas recorrentes sem data final: cria as próximas - daily, e logo após subir
     const renewRouteSeries = async () => {
       try {

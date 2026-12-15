@@ -17,6 +17,7 @@ import {
   accumulate,
 } from '../lib/time-calc.js';
 import { resolveDaySchedule } from '../lib/work-schedule.js';
+import { vacationStatusFor } from '../lib/vacation-status.js';
 
 
 const router = express.Router();
@@ -2905,17 +2906,24 @@ router.post('/vacations', async (req, res) => {
   try {
     const orgId = req.body.organization_id || await getUserOrgId(req.userId);
     const d = req.body;
+    const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
+    if (!d.employee_id || !isDate(d.start_date) || !isDate(d.end_date)) {
+      return res.status(400).json({ error: 'Informe o colaborador, a data de início e a data de fim.' });
+    }
+    if (d.end_date < d.start_date) return res.status(400).json({ error: 'A data de fim não pode ser anterior à de início.' });
+    const todayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+    // A situação vem das datas: férias que já acabaram entram como concluídas.
+    const vacationStatus = d.status || vacationStatusFor({ start: d.start_date, end: d.end_date, today: todayStr });
     const result = await query(
       `INSERT INTO rh_vacations (organization_id, employee_id, vacation_type, acquisition_start, acquisition_end,
         start_date, end_date, days_total, days_taken, days_remaining, abono_pecuniario, abono_days, status, notes, approved, created_by)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING *`,
-      [orgId, d.employee_id, d.vacation_type || 'completa', d.acquisition_start, d.acquisition_end,
+      [orgId, d.employee_id, d.vacation_type || 'completa', d.acquisition_start || null, d.acquisition_end || null,
         d.start_date, d.end_date, d.days_total || 30, d.days_taken || 0,
         (d.days_total || 30) - (d.days_taken || 0), d.abono_pecuniario || false, d.abono_days || 0,
-        d.status || 'agendada', d.notes, d.approved || false, req.userId]);
-    const todayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
-    if (d.start_date <= todayStr) {
-      await query(`UPDATE employees SET status = 'ferias', updated_at = NOW() WHERE id = $1`, [d.employee_id]);
+        vacationStatus, d.notes, d.approved || false, req.userId]);
+    if (vacationStatus === 'em_andamento') {
+      await query(`UPDATE employees SET status = 'ferias', updated_at = NOW() WHERE id = $1 AND status IS DISTINCT FROM 'desligado'`, [d.employee_id]);
     }
     await auditLog(orgId, 'vacation', result.rows[0].id, 'create', [{ field: 'vacation', oldVal: null, newVal: `${d.vacation_type}: ${d.start_date} - ${d.end_date}` }], req.userId);
     res.json(result.rows[0]);

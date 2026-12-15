@@ -61,6 +61,10 @@ function formatWorkSchedule(v: any): string {
   return `${entry} - ${exit}`;
 }
 
+const VACATION_STATUS_LABEL: Record<string, string> = {
+  agendada: "Agendada", em_andamento: "Em andamento", concluida: "Concluída", cancelada: "Cancelada",
+};
+
 const VACATION_EMPTY = {
   employee_id: "", vacation_type: "completa", start_date: "", end_date: "",
   days_total: 30, days_taken: 0, abono_pecuniario: false, abono_days: 0,
@@ -284,12 +288,15 @@ export default function RHDashboard() {
     if (!vacForm.employee_id || !vacForm.start_date || !vacForm.end_date) {
       toast({ title: "Preencha colaborador e datas", variant: "destructive" }); return;
     }
+    if (vacForm.end_date < vacForm.start_date) {
+      toast({ title: "A data de fim não pode ser anterior à de início", variant: "destructive" }); return;
+    }
     try {
       await createVacation.mutateAsync(vacForm);
       toast({ title: "Férias registradas!" });
       setVacDialog(false);
       setVacForm({ ...VACATION_EMPTY });
-    } catch { toast({ title: "Erro ao registrar férias", variant: "destructive" }); }
+    } catch (err: any) { toast({ title: "Erro ao registrar férias", description: err?.message, variant: "destructive" }); }
   };
 
   const handleSaveCert = async () => {
@@ -657,7 +664,7 @@ export default function RHDashboard() {
                             v.status === 'em_andamento' ? "bg-blue-500/10 text-blue-700" :
                             v.status === 'cancelada' ? "bg-red-500/10 text-red-700" :
                             "bg-yellow-500/10 text-yellow-700"
-                          }>{v.status}</Badge>
+                          }>{VACATION_STATUS_LABEL[v.status] || v.status}</Badge>
                         </TableCell>
                       </TableRow>
                     ))}
@@ -810,6 +817,9 @@ export default function RHDashboard() {
               <div><Label>Data Início *</Label><Input type="date" value={vacForm.start_date} onChange={e => setVacField("start_date", e.target.value)} /></div>
               <div><Label>Data Fim *</Label><Input type="date" value={vacForm.end_date} onChange={e => setVacField("end_date", e.target.value)} /></div>
             </div>
+            {vacForm.end_date && vacForm.end_date < format(new Date(), "yyyy-MM-dd") && (
+              <p className="text-xs text-muted-foreground">Férias já encerradas: ficam só no histórico, e a situação atual do colaborador não muda.</p>
+            )}
             <div className="grid grid-cols-2 gap-3">
               <div><Label>Dias Totais</Label><Input type="number" value={vacForm.days_total} onChange={e => setVacField("days_total", parseInt(e.target.value) || 0)} /></div>
               <div><Label>Dias Já Gozados</Label><Input type="number" value={vacForm.days_taken} onChange={e => setVacField("days_taken", parseInt(e.target.value) || 0)} /></div>
