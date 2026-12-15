@@ -32,6 +32,8 @@ import {
 import { toast } from "sonner";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { isTerminalCall } from "@/lib/offline-queue-rules";
+import { routeProgress, describePending, photoKey, type LocalEvidence } from "@/lib/route-pending";
+import { forgetLocalEvidence, EVIDENCE_EVENT } from "@/lib/route-evidence";
 import {
   MapPin, Camera, Check, AlertTriangle, Archive, Clock,
   CheckCircle2, Circle, Calendar as CalendarIcon, Trash2, Store, Info,
@@ -1068,6 +1070,8 @@ export default function PromotorRota() {
 
   const checklistType = useMemo(() => (isMultiBrand ? currentBrand?.checklist_type : route?.checklist_type) || 'standard', [isMultiBrand, currentBrand, route]);
   const isCheckinOnlyMode = checklistType === 'checkin_only';
+  // Uma marca só de presença não dispensa as outras marcas da rota.
+  const allCheckinOnly = isMultiBrand ? routeBrands.every((b: any) => b.checklist_type === 'checkin_only') : isCheckinOnlyMode;
 
   const requireStockCountRaw = useMemo(() => (isMultiBrand ? currentBrand?.require_stock_count : route?.require_stock_count) ?? false, [isMultiBrand, currentBrand, route]);
   const requireValidityCheckRaw = useMemo(() => (isMultiBrand ? currentBrand?.require_validity_check : route?.require_validity_check) ?? false, [isMultiBrand, currentBrand, route]);
@@ -1079,12 +1083,12 @@ export default function PromotorRota() {
   // Stock count executions (Contagem de Saldo) for this route
   const { data: stockCountExecs = [] } = useRouteStockCount(id);
   const stockCountBlocking = useMemo(() => {
-    if (isCheckinOnlyMode) return [];
+    if (allCheckinOnly) return [];
     return (stockCountExecs as any[]).filter((e: any) => {
       const resolved = e.status === 'completed' || e.status === 'justified' || e.status === 'postponed';
       return !resolved;
     });
-  }, [stockCountExecs, isCheckinOnlyMode]);
+  }, [stockCountExecs, allCheckinOnly]);
 
 
 
@@ -1105,7 +1109,10 @@ export default function PromotorRota() {
   const groupedExecs = useMemo(() => {
     const groups: Record<string, { catId: string; execs: any[]; isExtraGroup?: boolean }> = {};
     filteredExecs.forEach((e: any) => {
-      const baseCat = e.category_name || 'Sem Categoria';
+      // Na lista de marcas (nenhuma aberta) a marca entra na chave: sem isto,
+      // duas marcas com a mesma categoria viravam um grupo só e a foto de uma
+      // concluía os produtos da outra.
+      const baseCat = (e.category_name || 'Sem Categoria') + (isMultiBrand && !activeBrandId ? ` #${e.route_brand_id}` : '');
       if (e.exposure_point === 'extra') {
         const extraKey = `${baseCat} (Ponto Extra)`;
         if (!groups[extraKey]) groups[extraKey] = { catId: e.category_id, execs: [], isExtraGroup: true };
@@ -1116,7 +1123,7 @@ export default function PromotorRota() {
       }
     });
     return groups;
-  }, [filteredExecs]);
+  }, [filteredExecs, isMultiBrand, activeBrandId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1128,8 +1135,8 @@ export default function PromotorRota() {
         const authDomain = localStorage.getItem('auth_type') || 'promotor';
         return userId ? `${authDomain}:${organizationId}:${userId}` : null;
       })();
-      const queuedCalls = await db.pending_api_calls.toArray();
-      const queuedUploads = await db.pending_uploads.toArray();
+      // Chamada recusada de vez não conta: a foto/produto não chegou ao servidor.
+      const queuedCalls = (await db.pending_api_calls.toArray()).filter((c) => !isTerminalCall(c));
       const localExecs: Record<string, boolean> = {};
       for (const call of queuedCalls) {
         if (cancelled || call.accountKey !== accountKey) continue;
@@ -1144,10 +1151,17 @@ export default function PromotorRota() {
       const localStates = await db.offline_category_states
         .where('routeId').equals(id)
         .toArray();
+      // Nada mais na fila desta categoria e a foto, registrada há mais de 10
+      // minutos, não consta no servidor: ela se perdeu. Não finge que foi tirada.
+      const lost = (kind: 'before' | 'after', catId: any, rbId: any, savedAt: number) =>
+        isOnline && Date.now() - (savedAt || 0) > 10 * 60_000 &&
+        !queuedCalls.some((c) => c.accountKey === accountKey && c.url.endsWith(`/promotor/routes/${id}/categories/${catId}/${kind === 'after' ? 'after-photo' : 'photo'}`) &&
+          ((c.body as any)?.route_brand_id || null) === (rbId || null));
       const restored: Record<string, boolean> = {};
       const restoredBefore: Record<string, boolean> = {};
       for (const state of localStates) {
         if (cancelled || state.accountKey !== accountKey || state.status === 'failed') continue;
+        if (lost(state.photoType === 'before' ? 'before' : 'after', state.categoryId, state.routeBrandId, state.updatedAt)) continue;
         if (state.photoType === 'before') {
           restoredBefore[`${state.categoryId}_${state.routeBrandId || 'null'}`] = true;
           continue;
@@ -1162,20 +1176,6 @@ export default function PromotorRota() {
           const groupName = Object.keys(groupedExecs).find(name => groupedExecs[name] === group);
           if (groupName) restored[groupName] = true;
         }
-      }
-      // A chamada de categoria pode ainda não ter sido gravada quando a
-      // captura acabou; o upload pendente também é evidência local da foto.
-      // Uploads que já pertencem a uma foto ANTES enfileirada não contam aqui.
-      const beforeUploadIds = new Set<string>();
-      for (const call of queuedCalls) {
-        if (call.accountKey !== accountKey || !/\/categories\/[^/]+\/photo$/.test(call.url)) continue;
-        for (const localId of call.dependsOnUploadIds || (call.dependsOnUploadId ? [call.dependsOnUploadId] : [])) beforeUploadIds.add(localId);
-      }
-      const hasPendingPhoto = queuedUploads.some(upload => upload.accountKey === accountKey && upload.status !== 'failed' && upload.localId && !beforeUploadIds.has(upload.localId));
-      if (hasPendingPhoto && Object.keys(groupedExecs).length === 1) {
-        restored[Object.keys(groupedExecs)[0]] = true;
-        const onlyGroup = groupedExecs[Object.keys(groupedExecs)[0]];
-        restored[`${onlyGroup.catId}_${onlyGroup.execs[0]?.route_brand_id || 'null'}`] = true;
       }
       const queuedPhotos: any[] = [];
       for (const call of queuedCalls) {
@@ -1207,7 +1207,8 @@ export default function PromotorRota() {
       const groupBrandId = group.execs[0]?.route_brand_id || 'null';
       const storageKey = `promotor-after-photo:${id}:${group.catId}:${groupBrandId}`;
       try {
-        if (localStorage.getItem(storageKey)) {
+        const marker = localStorage.getItem(storageKey);
+        if (marker && !lost('after', group.catId, group.execs[0]?.route_brand_id, Number(JSON.parse(marker)?.savedAt))) {
           // O agrupamento visual usa o nome da categoria, enquanto as regras
           // globais usam categoryId_routeBrandId. Restaurar os dois formatos
           // evita que a foto local desapareça ao sair e reabrir a rota.
@@ -1229,7 +1230,7 @@ export default function PromotorRota() {
     };
     void restoreFromQueue();
     return () => { cancelled = true; };
-  }, [groupedExecs, id]);
+  }, [groupedExecs, id, isOnline]);
 
   const productsWithExtraPoint = useMemo(() => {
     const set = new Set<string>();
@@ -1283,7 +1284,8 @@ export default function PromotorRota() {
       } else {
         const hasBefore = !!catStatus?.category_before_photo;
         // O backend marca `completed` somente quando o mínimo configurado foi atingido.
-        const hasAfter = !!catStatus?.completed || !!catStatus?.category_after_photo || !!optimisticAfterPhoto[categoryKey];
+        const minAfter = Math.max(1, parseInt(source?.min_category_photos_after, 10) || 1);
+        const hasAfter = !!catStatus?.completed || (minAfter === 1 && !!catStatus?.category_after_photo) || !!optimisticAfterPhoto[categoryKey];
         if (photoMode === 'before') photosSatisfied = hasBefore;
         else if (photoMode === 'after') photosSatisfied = hasAfter;
         else photosSatisfied = hasBefore && hasAfter;
@@ -1669,8 +1671,60 @@ export default function PromotorRota() {
     }
   }, [id, checkin, route, checkinPhotoUrl, isFacialActiveCheckin, faceVerifyAction, isOnline, queueApiCall, refetch, checkinSubmitted, qc]);
 
+  // O que falta na rota, com a mesma regra do servidor, somando o que já foi
+  // feito no aparelho e ainda está na fila.
+  const localEvidence = useMemo<LocalEvidence>(() => ({
+    completedExecs: offlineCompletedExecs,
+    beforeUnlocked: optimisticBeforeUnlock,
+    afterDone: optimisticAfterPhoto,
+    extraPhotos: extraGroupPhotos,
+    photos: optimisticPhotos,
+  }), [offlineCompletedExecs, optimisticBeforeUnlock, optimisticAfterPhoto, extraGroupPhotos, optimisticPhotos]);
+  const progress = useMemo(() => routeProgress(route, localEvidence), [route, localEvidence]);
+
+  /** Mostra o que falta e abre a marca. Devolve true quando há pendência. */
+  const warnPending = (list: typeof progress.pending) => {
+    if (!list.length) return false;
+    toast.error(`Ainda falta concluir: ${describePending(list)}.`, { duration: 10000 });
+    setShowCompleteRoute(false);
+    const rb = isMultiBrand && routeBrands.find((b: any) => b.id === list[0].route_brand_id);
+    if (rb) setActiveBrandId(rb.brand_id);
+    return true;
+  };
+
+  // O servidor recusou uma foto ou a conclusão: apaga o "já fiz" deste aparelho
+  // para a categoria voltar a pedir a foto.
+  useEffect(() => {
+    const onForget = (ev: Event) => {
+      const { routeId, pending } = (ev as CustomEvent).detail || {};
+      if (String(routeId) !== String(id) || !Array.isArray(pending)) return;
+      const keys = (kind: string) => new Set(pending.filter((p: any) => p.kind === kind).map((p: any) => photoKey(p.category_id, p.route_brand_id)));
+      const before = keys('before'), after = keys('after'), extra = keys('extra');
+      const without = (drop: Set<string>, prefix = '') => (prev: Record<string, boolean>) =>
+        Object.fromEntries(Object.entries(prev).filter(([k]) => !drop.has(prefix && k.startsWith(prefix) ? k.slice(prefix.length) : k)));
+      setOptimisticBeforeUnlock(without(before));
+      setOptimisticAfterPhoto(without(after));
+      setExtraGroupPhotos(without(extra, 'extra_'));
+      setOptimisticPhotos((prev) => prev.filter((p: any) => {
+        const k = photoKey(p.category_id, p.route_brand_id);
+        return !((p.photo_type === 'category_before' && before.has(k)) || (p.photo_type === 'category_after' && after.has(k)));
+      }));
+      if (pending.some((p: any) => p.kind === 'products' || p.kind === 'extra')) setOfflineCompletedExecs({});
+      void refetch();
+    };
+    window.addEventListener(EVIDENCE_EVENT, onForget);
+    return () => window.removeEventListener(EVIDENCE_EVENT, onForget);
+  }, [id, refetch]);
+
   const handleCompleteRoute = useCallback(async () => {
     if (!id) return;
+    // Toda conclusão passa por aqui, com ou sem internet.
+    if (warnPending(progress.pending)) return;
+    if (stockCountBlocking.length > 0) {
+      toast.error(`Contagem de estoque obrigatória pendente em ${stockCountBlocking.length} marca(s).`, { duration: 10000 });
+      setShowCompleteRoute(false);
+      return;
+    }
     if (isFacialActiveCheckin && faceVerifyAction !== 'checkout') {
       setFaceVerifyAction('checkout');
       setShowFaceVerify(true);
@@ -1729,6 +1783,11 @@ export default function PromotorRota() {
             ? `${baseMsg} Toque em "Refazer check-in" abaixo para registrar sua presença e concluir a rota.`
             : baseMsg;
           needsCheckinRecovery = isMissingCheckin;
+          if (Array.isArray(result?.pending) && result.pending.length) {
+            await forgetLocalEvidence(id, result.pending);
+            warnPending(result.pending);
+            checkoutRejected = '';
+          }
           logger.warn('[handleCompleteRoute] Checkout recusado pelo servidor', { routeId: id, status: response.status, result });
         } else if (typeof result?.can_checkout_pdv === 'boolean') {
           slotCheckout = {
@@ -1747,10 +1806,10 @@ export default function PromotorRota() {
       await queueCheckout();
     }
 
-    if (checkoutRejected) {
+    if (checkoutRejected !== null) {
       // Recusa do servidor: nada foi concluído, então não marca otimista nem
       // navega — o promotor corrige o pendente e tenta de novo.
-      toast.error(checkoutRejected, { duration: 10000 });
+      if (checkoutRejected) toast.error(checkoutRejected, { duration: 10000 });
       if (needsCheckinRecovery) {
         // Abre a tela de check-in de volta para o promotor refazer a
         // presença (com GPS) e concluir a rota em seguida.
@@ -1823,7 +1882,8 @@ export default function PromotorRota() {
         );
       }
     }
-  }, [id, actionForm.notes, navigate, isFacialActiveCheckin, faceVerifyAction, isOnline, queueApiCall, qc, route?.pdv_id]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, actionForm.notes, navigate, isFacialActiveCheckin, faceVerifyAction, isOnline, queueApiCall, qc, route?.pdv_id, progress, stockCountBlocking, isMultiBrand, routeBrands]);
 
   const handlePdvCheckout = useCallback(async () => {
     if (!route?.pdv_id) return;
@@ -1975,42 +2035,16 @@ export default function PromotorRota() {
   // condicionais para preservar a ordem de hooks do React.
   const brandLocalProgress = useMemo(() => {
     const result: Record<string, number> = {};
-    const executions = Array.isArray(route?.executions) ? route.executions : [];
     for (const rb of routeBrands) {
-      const rbKey = rb.id || rb.brand_id;
-      const brandExecs = executions.filter((e: any) => e.route_brand_id === rb.id);
-      if (!brandExecs.length) {
-        result[rbKey] = Number(rb.progress_pct || 0);
-        continue;
-      }
-      const done = brandExecs.filter((e: any) => e.status === 'completed' || !!offlineCompletedExecs[e.id]).length;
-      const optimisticCategories = new Set<string>();
-      Object.entries(optimisticAfterPhoto).forEach(([key, value]) => {
-        if (value && key.endsWith(`_${rb.id}`)) optimisticCategories.add(key);
-      });
-      const categoryKeys = new Set(brandExecs.map((e: any) => `${e.category_id}_${rb.id}`));
-      const extra = [...optimisticCategories].filter(key => categoryKeys.has(key)).length;
-      result[rbKey] = Math.min(100, Math.max(
-        Number(rb.progress_pct || 0),
-        Math.round(((done + extra) / (brandExecs.length + extra)) * 100)
-      ));
+      const local = progress.brands[rb.id];
+      // Conta produtos e fotos. Antes contava só produtos, e a marca aparecia
+      // em 100% (liberando a conclusão) com foto faltando.
+      result[rb.id || rb.brand_id] = Math.max(Math.floor(Number(rb.progress_pct || 0)), local?.pct ?? 0);
     }
     return result;
-  }, [route?.executions, routeBrands, optimisticAfterPhoto, offlineCompletedExecs]);
+  }, [routeBrands, progress]);
 
-  const localProgress = useMemo(() => {
-    const executions = Array.isArray(route?.executions) ? route.executions : [];
-    if (!executions.length) return Number(route?.progress_pct || 0);
-    const total = executions.length;
-    const completed = executions.filter((exec: any) => exec.status === 'completed' || !!offlineCompletedExecs[exec.id]).length;
-    const optimisticCategories = new Set<string>();
-    Object.entries(optimisticAfterPhoto).forEach(([key, value]) => {
-      if (value) optimisticCategories.add(key);
-    });
-    const categoryKeys = new Set(executions.map((exec: any) => `${exec.category_id}_${exec.route_brand_id || 'null'}`));
-    const extraCompleted = [...optimisticCategories].filter(key => categoryKeys.has(key)).length;
-    return Math.min(100, Math.max(Number(route?.progress_pct || 0), Math.round(((completed + extraCompleted) / total) * 100)));
-  }, [route?.executions, route?.progress_pct, optimisticAfterPhoto, offlineCompletedExecs]);
+  const localProgress = Math.max(Math.floor(Number(route?.progress_pct || 0)), progress.pct);
 
   if (isLoading) return <PromotorLayout><div className="flex items-center justify-center h-64"><div className="animate-spin h-8 w-8 border-2 border-primary border-t-transparent rounded-full" /></div></PromotorLayout>;
   if (!route) return <PromotorLayout><div className="text-center py-12 text-muted-foreground">Rota não encontrada</div></PromotorLayout>;
@@ -2105,7 +2139,7 @@ export default function PromotorRota() {
                   .map((p: any) => p.photo_url)
                   .filter(Boolean)
               ).size;
-              const hasAfterPhoto = !!catStatus?.completed || !!catStatus?.category_after_photo || !!optimisticAfterPhoto[afterPhotoKey] || afterPhotoCount >= minAfterPhotos;
+              const hasAfterPhoto = !!catStatus?.completed || (minAfterPhotos === 1 && !!catStatus?.category_after_photo) || !!optimisticAfterPhoto[afterPhotoKey] || afterPhotoCount >= minAfterPhotos;
               const accordionKey = categoryKey;
               const isCompletedCategory = hasAfterPhoto;
               
@@ -2392,7 +2426,13 @@ export default function PromotorRota() {
             {/* Complete Route button */}
             {(() => {
               // Para rotas multi-marcas, a conclusão global deve checar TODOS os produtos de TODAS as marcas
-              const allExecutions = route?.executions || [];
+              // Só o que aparece na tela: sem marcas de presença e sem produto órfão.
+              const isCheckinOnlyMode = allCheckinOnly;
+              const allExecutions = (route?.executions || []).filter((e: any) => {
+                if (!isMultiBrand) return true;
+                const rb = routeBrands.find((b: any) => b.id === e.route_brand_id);
+                return !!rb && rb.checklist_type !== 'checkin_only';
+              });
               const productIsRequired = (exec: any) => {
                 const rbConfig = isMultiBrand ? routeBrands.find((b: any) => b.id === exec.route_brand_id) : null;
                 const source = rbConfig || (route as any);
@@ -2463,7 +2503,7 @@ export default function PromotorRota() {
                  // Sem o fallback `completed`, uma categoria marcada como concluída no backend mas sem
                  // category_after_photo no status retornado ficava verde mas bloqueava a conclusão da rota.
                   const hasAfter = !!catStatus?.completed ||
-                    !!catStatus?.category_after_photo ||
+                    (minAfterPhotos === 1 && !!catStatus?.category_after_photo) ||
                     !!optimisticAfterPhoto[`${catId}_${routeBrandId || 'null'}`] ||
                     afterPhotoCount >= minAfterPhotos;
                  
@@ -2490,7 +2530,7 @@ export default function PromotorRota() {
                     const brandProductsDone = brandRequired.every((exec: any) => exec.status === 'completed');
                     const brandCategories = new Set(brandExecs.map((exec: any) => `${exec.category_id}_${exec.route_brand_id || 'null'}`));
                     const brandPhotosDone = [...brandCategories].every(key => !!optimisticAfterPhoto[key] || !!categoryStatusMap[key]?.completed || !!categoryStatusMap[key]?.category_after_photo);
-                    return brandProductsDone && brandPhotosDone;
+                    return (brandProductsDone && brandPhotosDone) || !progress.pending.some((p) => p.route_brand_id === rb.id);
                   })
                 : true;
               
@@ -2729,14 +2769,8 @@ export default function PromotorRota() {
             })}
 
             {(() => {
-              // Mesma conta dos cartões acima: se todos mostram 100%, o botão
-              // aparece. Antes ele dependia só do servidor e sumia com os
-              // cartões em 100% (ex.: foto ainda na fila ou marca que saiu da rota).
-              const brandDone = (rb: any) => rb.status === 'completed' || (rb.progress_pct || 0) >= 100;
-              const looksDone = routeBrands.length > 0 && routeBrands.every((rb: any) =>
-                brandDone(rb) || (brandLocalProgress[rb.id || rb.brand_id] ?? 0) >= 100);
-              if (!looksDone) return null;
-              const allBrandsCompleted = routeBrands.every(brandDone);
+              // O botão aparece quando não falta nada, contando o que está na fila.
+              if (!routeBrands.length || progress.pending.length) return null;
               const minDuration = parseInt(route?.min_duration_minutes || "0", 10);
               const checkinAt = route?.checkin_at ? new Date(route.checkin_at) : null;
               const elapsedMinutes = checkinAt ? Math.floor((currentTime.getTime() - checkinAt.getTime()) / 60000) : 0;
@@ -2750,16 +2784,10 @@ export default function PromotorRota() {
                         toast.error(`Tempo mínimo de permanência não atingido. Faltam ${minDuration - elapsedMinutes} minuto(s).`);
                         return;
                       }
-                      if (!allBrandsCompleted && isOnline) {
-                        // Confere com o servidor antes de concluir: se ainda faltar
-                        // algo, abre a marca, onde o botão diz exatamente o quê.
+                      if (isOnline) {
+                        // Confere com o servidor antes de concluir.
                         const fresh = (await refetch()).data as any;
-                        const pending = (fresh?.route_brands || routeBrands).filter((rb: any) => !brandDone(rb));
-                        if (pending.length) {
-                          toast.error(`Ainda falta concluir: ${pending.map((rb: any) => `${rb.brand_name} (${Math.round(rb.progress_pct || 0)}%)`).join(', ')}. Abrimos a marca: toque em "Concluir Rota" lá dentro para ver o que falta.`, { duration: 10000 });
-                          setActiveBrandId(pending[0].brand_id);
-                          return;
-                        }
+                        if (fresh && warnPending(routeProgress(fresh, localEvidence).pending)) return;
                       }
                       setShowCompleteRoute(true);
                     }}

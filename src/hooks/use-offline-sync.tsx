@@ -4,6 +4,7 @@ import { api, API_URL, getAuthToken } from '@/lib/api';
 
 import { logger } from '@/lib/logger';
 import { onlineManager } from '@tanstack/react-query';
+import { forgetLocalEvidence } from '@/lib/route-evidence';
 import { MAX_API_ATTEMPTS, classifyFailure, findBlockingCall, isTerminalCall } from '@/lib/offline-queue-rules';
 import { clearActionForCall } from '@/lib/offline-actions';
 import { invalidatePromotorSession, tokenForQueuedItem } from '@/lib/promotor-session';
@@ -746,6 +747,18 @@ function useOfflineSyncState() {
           await db.offline_category_states.delete(`category-before:${beforeMatch[1]}:${beforeMatch[2]}:${rbId}`).catch(() => {});
         }
 
+        // Foto DEPOIS recusada: sem isto a categoria continuava verde no aparelho
+        // e a rota podia ser concluída sem a foto.
+        const afterMatch = call.url.match(/\/promotor\/routes\/([^/]+)\/categories\/([^/]+)\/after-photo$/);
+        if (afterMatch) {
+          await forgetLocalEvidence(afterMatch[1], [{
+            kind: 'after', category_id: afterMatch[2], route_brand_id: (typeof call.body === 'object' && call.body?.route_brand_id) || null,
+          }]);
+        }
+        // O servidor disse o que falta na rota: vale ele, não a memória do aparelho.
+        const checkoutMatch = call.url.match(/\/promotor\/routes\/([^/]+)\/checkout$/);
+        if (checkoutMatch && Array.isArray(response?.pending)) await forgetLocalEvidence(checkoutMatch[1], response.pending);
+
         const errorCode = response?.error_code || response?.code || (typeof response?.error === 'string' ? null : null);
         const details = response?.details || {};
         const isGeoError =
@@ -893,6 +906,12 @@ function useOfflineSyncState() {
             const { toast } = await import('sonner');
             toast.error('Rota não concluída', { description: `${msg} Abra a rota, resolva e conclua de novo.`, richColors: true, duration: 15000 });
           } catch {}
+          // Falta item na rota: reenviar não resolve e a promotora vai concluir de
+          // novo, então a recusada não fica contando como pendente.
+          if (Array.isArray(response?.pending)) {
+            await db.pending_api_calls.delete(call.id!);
+            continue;
+          }
         }
 
         // Checkout da loja recusado com rotas ainda abertas no servidor. Ele só

@@ -3945,49 +3945,74 @@ async function calculateRouteExecutionProgress(routeId, routeBrandId = null) {
     brandFilter = ` AND rpe.route_brand_id = $${params.length}`;
   }
 
+  // Mesma ordem de prioridade que o app recebe no detalhe da rota: marca →
+  // checklist da marca → checklist ativo. A regra geral da rota só vale quando
+  // o produto não pertence a uma marca da rota; antes ela podia exigir aqui uma
+  // foto que o app nem pedia.
+  const cfg = (col, def) => `COALESCE(rb.eff_${col}, bc_rb.${col}, CASE WHEN rb.id IS NULL THEN COALESCE(r.eff_${col}, bc_route.${col}) END, bc_brand.${col}, ${def})`;
   const progressRes = await query(
-    `SELECT rpe.category_id, rpe.route_brand_id,
-            COUNT(*)::int as total_products,
-            COUNT(*) FILTER (WHERE rpe.status = 'completed')::int as completed_products,
-            COALESCE(mec.category_before_photo, '') as category_before_photo,
-            COALESCE(mec.category_after_photo, '') as category_after_photo,
-            COALESCE(mec.completed, false) as category_completed,
-            COALESCE(rb.eff_min_category_photos_after, r.eff_min_category_photos_after,
-                     bc_rb.min_category_photos_after, bc_route.min_category_photos_after,
-                     bc_brand.min_category_photos_after, 1) as min_category_photos_after,
-            COALESCE(rb.eff_require_category_photos, r.eff_require_category_photos, bc_rb.require_category_photos, bc_route.require_category_photos, bc_brand.require_category_photos, true) as require_category_photos,
-            COALESCE(rb.eff_category_photo_mode, r.eff_category_photo_mode, bc_rb.category_photo_mode, bc_route.category_photo_mode, bc_brand.category_photo_mode, 'both') as category_photo_mode,
-            COALESCE(rb.eff_require_stock_count, r.eff_require_stock_count, bc_rb.require_stock_count, bc_route.require_stock_count, bc_brand.require_stock_count, false) as require_stock_count,
-            COALESCE(rb.eff_require_validity_check, r.eff_require_validity_check, bc_rb.require_validity_check, bc_route.require_validity_check, bc_brand.require_validity_check, false) as require_validity_check
-     FROM route_product_executions rpe
-     JOIN merch_routes r ON r.id = rpe.route_id
-     LEFT JOIN route_brands rb ON rb.id = rpe.route_brand_id
-     LEFT JOIN brand_checklists bc_rb ON bc_rb.id = rb.checklist_id
-     LEFT JOIN brand_checklists bc_route ON bc_route.id = r.checklist_id
-     LEFT JOIN LATERAL (
-       SELECT bc3.* FROM brand_checklists bc3
-       WHERE bc3.brand_id = COALESCE(rb.brand_id, r.brand_id) AND bc3.active = true
-       ORDER BY bc3.created_at DESC LIMIT 1
-     ) bc_brand ON true
-     LEFT JOIN merch_execution_categories mec
-       ON mec.route_id = rpe.route_id
-      AND mec.category_id IS NOT DISTINCT FROM rpe.category_id
-      AND mec.route_brand_id IS NOT DISTINCT FROM rpe.route_brand_id
-     WHERE rpe.route_id = $1 ${brandFilter}
-       -- Produto de marca que saiu da rota (marca inativada) não conta.
-       AND (rpe.route_brand_id IS NULL OR rb.id IS NOT NULL)
-     GROUP BY rpe.category_id, rpe.route_brand_id, mec.category_before_photo, mec.category_after_photo, mec.completed,
-              rb.eff_min_category_photos_after, r.eff_min_category_photos_after,
-              bc_rb.min_category_photos_after, bc_route.min_category_photos_after, bc_brand.min_category_photos_after,
-              rb.eff_require_category_photos, r.eff_require_category_photos,
-              bc_rb.require_category_photos, bc_route.require_category_photos, bc_brand.require_category_photos,
-              rb.eff_category_photo_mode, r.eff_category_photo_mode,
-              bc_rb.category_photo_mode, bc_route.category_photo_mode, bc_brand.category_photo_mode,
-              rb.eff_require_stock_count, r.eff_require_stock_count,
-              bc_rb.require_stock_count, bc_route.require_stock_count, bc_brand.require_stock_count,
-              rb.eff_require_validity_check, r.eff_require_validity_check,
-              bc_rb.require_validity_check, bc_route.require_validity_check, bc_brand.require_validity_check`,
-
+    `WITH items AS (
+       SELECT rpe.category_id, rpe.route_brand_id, rpe.status, pr.name as product_name,
+              COALESCE(rpe.exposure_point, 'natural') = 'extra' as is_extra,
+              mb.name as brand_name, rb.sort_order,
+              ${cfg('checklist_type', "'standard'")} as checklist_type,
+              ${cfg('min_category_photos_after', '1')} as min_after,
+              ${cfg('require_category_photos', 'true')} as require_photos,
+              ${cfg('category_photo_mode', "'both'")} as photo_mode,
+              ${cfg('require_stock_count', 'false')} as require_stock,
+              ${cfg('require_validity_check', 'false')} as require_validity
+         FROM route_product_executions rpe
+         JOIN merch_routes r ON r.id = rpe.route_id
+         JOIN merch_products pr ON pr.id = rpe.product_id
+         LEFT JOIN route_brands rb ON rb.id = rpe.route_brand_id
+         LEFT JOIN merch_brands mb ON mb.id = rb.brand_id
+         LEFT JOIN brand_checklists bc_rb ON bc_rb.id = rb.checklist_id
+         LEFT JOIN brand_checklists bc_route ON bc_route.id = r.checklist_id
+         LEFT JOIN LATERAL (
+           SELECT bc3.* FROM brand_checklists bc3
+           WHERE bc3.brand_id = COALESCE(rb.brand_id, r.brand_id) AND bc3.active = true
+           ORDER BY bc3.created_at DESC LIMIT 1
+         ) bc_brand ON true
+        WHERE rpe.route_id = $1 ${brandFilter}
+          -- Só conta o que o app mostra: em rota com várias marcas, produto de
+          -- marca que saiu da rota (ou sem marca) não aparece para a promotora.
+          AND (rb.id IS NOT NULL OR (rpe.route_brand_id IS NULL
+               AND (SELECT COUNT(*) FROM route_brands rb2 WHERE rb2.route_id = rpe.route_id) <= 1))
+     ), grp AS (
+       SELECT category_id, route_brand_id, brand_name, MIN(sort_order) as sort_order,
+              checklist_type, min_after, require_photos, photo_mode, require_stock, require_validity,
+              COUNT(*) FILTER (WHERE NOT is_extra)::int as total_products,
+              COUNT(*) FILTER (WHERE NOT is_extra AND status = 'completed')::int as completed_products,
+              COUNT(*) FILTER (WHERE is_extra)::int as total_extra,
+              COUNT(*) FILTER (WHERE is_extra AND status = 'completed')::int as completed_extra,
+              ARRAY_AGG(product_name ORDER BY product_name) FILTER (WHERE NOT is_extra AND status IS DISTINCT FROM 'completed') as pending_products
+         FROM items
+        GROUP BY category_id, route_brand_id, brand_name, checklist_type, min_after, require_photos, photo_mode, require_stock, require_validity
+     )
+     SELECT grp.*, pc.name as category_name,
+            COALESCE(mec.has_before, false) as has_before,
+            COALESCE(mec.has_after, false) as has_after,
+            COALESCE(mec.done, false) as category_completed,
+            ph.before_count, ph.after_count, ph.extra_count
+       FROM grp
+       LEFT JOIN merch_categories pc ON pc.id = grp.category_id
+       LEFT JOIN LATERAL (
+         SELECT BOOL_OR(COALESCE(m.category_before_photo, '') <> '' OR COALESCE(m.products_unlocked, false)) as has_before,
+                BOOL_OR(COALESCE(m.category_after_photo, '') <> '') as has_after,
+                BOOL_OR(COALESCE(m.completed, false)) as done
+           FROM merch_execution_categories m
+          WHERE m.route_id = $1 AND m.category_id IS NOT DISTINCT FROM grp.category_id
+            AND m.route_brand_id IS NOT DISTINCT FROM grp.route_brand_id
+       ) mec ON true
+       LEFT JOIN LATERAL (
+         SELECT COUNT(DISTINCT p.photo_url) FILTER (WHERE p.photo_type = 'category_before')::int as before_count,
+                COUNT(DISTINCT p.photo_url) FILTER (WHERE p.photo_type = 'category_after')::int as after_count,
+                COUNT(DISTINCT p.photo_url) FILTER (WHERE p.photo_type = 'extra_point' OR p.exposure_point = 'extra')::int as extra_count
+           FROM route_photos p
+          WHERE p.route_id = $1 AND p.category_id IS NOT DISTINCT FROM grp.category_id
+            AND p.route_brand_id IS NOT DISTINCT FROM grp.route_brand_id
+       ) ph ON true
+      ORDER BY grp.sort_order NULLS LAST, grp.brand_name, pc.name`,
     params
   );
 
@@ -3995,36 +4020,93 @@ async function calculateRouteExecutionProgress(routeId, routeBrandId = null) {
   let productDone = 0;
   let photoTotal = 0;
   let photoDone = 0;
+  const pending = [];
+  const photoOnlyDone = []; // categorias em que a foto já vale pelos produtos
 
   for (const row of progressRes.rows) {
-    const mode = row.category_photo_mode || 'both';
-    const photoOnlyAfter = row.require_category_photos !== false && mode === 'after' &&
-      !row.require_stock_count && !row.require_validity_check;
-    if (!photoOnlyAfter) {
-      productTotal += Number(row.total_products || 0);
-      productDone += Number(row.completed_products || 0);
-    }
+    // Checklist só de presença não pede produto nem foto de categoria.
+    if (row.checklist_type === 'checkin_only') continue;
+    const item = (kind, missing, extra = {}) => pending.push({
+      kind, missing, route_brand_id: row.route_brand_id, brand_name: row.brand_name || null,
+      category_id: row.category_id, category_name: row.category_name || 'Sem categoria', ...extra,
+    });
+    const mode = row.photo_mode || 'both';
+    const needsPhotos = row.require_photos !== false;
+    const photoOnly = !row.require_stock && !row.require_validity;
 
-    if (row.require_category_photos === false) continue;
-    if (mode === 'before' || mode === 'both') {
+    let photosOk = true;
+    if (needsPhotos && (mode === 'before' || mode === 'both')) {
       photoTotal += 1;
-      if (row.category_before_photo) photoDone += 1;
+      if (row.has_before || row.before_count > 0) photoDone += 1;
+      else { photosOk = false; item('before', 1); }
     }
-    if (mode === 'after' || mode === 'both') {
+    if (needsPhotos && (mode === 'after' || mode === 'both')) {
       photoTotal += 1;
       // `completed` só é marcado quando a quantidade mínima foi atingida.
       // Para mínimo 1, a própria foto persistida é evidência suficiente. Isso
       // também recupera execuções antigas/parcialmente sincronizadas nas quais
       // category_after_photo foi gravada, mas o flag completed não foi atualizado.
-      const minAfter = Math.max(1, Number(row.min_category_photos_after || 1));
-      if (row.category_completed || (minAfter === 1 && row.category_after_photo)) photoDone += 1;
+      const minAfter = Math.max(1, Number(row.min_after || 1));
+      if (row.category_completed || (minAfter === 1 && row.has_after) || row.after_count >= minAfter) photoDone += 1;
+      else { photosOk = false; item('after', Math.max(1, minAfter - row.after_count)); }
+    }
+
+    if (photoOnly && photosOk) photoOnlyDone.push({ category_id: row.category_id, route_brand_id: row.route_brand_id });
+
+    // Só foto (sem contagem nem validade): as fotos valem pelos produtos, como
+    // no app. No modo "somente depois" os produtos nem entram na conta.
+    if (!(photoOnly && needsPhotos && mode === 'after')) {
+      const done = photoOnly && photosOk ? row.total_products : row.completed_products;
+      productTotal += row.total_products;
+      productDone += done;
+      // Faltando a foto, basta pedir a foto: ela resolve os produtos.
+      if (done < row.total_products && !(photoOnly && !photosOk)) item('products', row.total_products - done, { products: (row.pending_products || []).slice(0, 5) });
+    }
+    if (row.total_extra > 0) {
+      const done = row.extra_count > 0 ? row.total_extra : row.completed_extra;
+      productTotal += row.total_extra;
+      productDone += done;
+      if (done < row.total_extra) item('extra', row.total_extra - done);
     }
   }
 
   const totalTasks = productTotal + photoTotal;
   const doneTasks = productDone + photoDone;
-  const pct = totalTasks > 0 ? Math.min(100, Math.round((doneTasks / totalTasks) * 10000) / 100) : 0;
-  return { pct, totalTasks, doneTasks, productTotal, productDone, photoTotal, photoDone };
+  // Arredonda para baixo: 100% só quando não falta nada.
+  const pct = totalTasks > 0 ? Math.min(100, Math.floor((doneTasks / totalTasks) * 10000) / 100) : 0;
+  return { pct, totalTasks, doneTasks, productTotal, productDone, photoTotal, photoDone, pending, photoOnlyDone };
+}
+
+// "Apti: foto DEPOIS de Sucos, 2 produto(s) de Biscoitos; Copini: ..."
+function describeRoutePending(pending) {
+  const text = {
+    before: (p) => `foto ANTES de ${p.category_name}`,
+    after: (p) => `${p.missing > 1 ? `${p.missing} fotos` : 'foto'} DEPOIS de ${p.category_name}`,
+    products: (p) => `${p.missing} produto(s) de ${p.category_name}`,
+    extra: (p) => `ponto extra de ${p.category_name}`,
+  };
+  const byBrand = new Map();
+  for (const p of pending) {
+    const key = p.brand_name || '';
+    if (!byBrand.has(key)) byBrand.set(key, []);
+    byBrand.get(key).push(text[p.kind](p));
+  }
+  return [...byBrand].map(([brand, list]) =>
+    `${brand ? `${brand}: ` : ''}${list.slice(0, 4).join(', ')}${list.length > 4 ? ` e mais ${list.length - 4}` : ''}`).join('; ');
+}
+
+// Onde a foto já vale pelo produto, deixa o produto concluído também no banco
+// (o app fazia isso sozinho, mas a marcação podia se perder ao sair da tela).
+async function settlePhotoOnlyProducts(routeId, groups, employeeId) {
+  for (const g of groups) {
+    await query(
+      `UPDATE route_product_executions SET status='completed', checked=true, executed_by=COALESCE(executed_by,$4),
+         executed_at=COALESCE(executed_at,NOW()), updated_at=NOW()
+       WHERE route_id=$1 AND category_id IS NOT DISTINCT FROM $2 AND route_brand_id IS NOT DISTINCT FROM $3
+         AND status IS DISTINCT FROM 'completed'`,
+      [routeId, g.category_id, g.route_brand_id, employeeId]
+    );
+  }
 }
 
 async function refreshRouteProgress(routeId, routeBrandId = null, refreshAllBrands = false) {
@@ -4669,7 +4751,7 @@ router.get('/promotor/routes/:id', promotorAuth, async (req, res) => {
     try {
       let needsRefetch = false;
       for (const rb of routeBrands) {
-        if (Number(rb.total_products) === 0 && route.pdv_id && rb.brand_id) {
+        if (route.status !== 'completed' && Number(rb.total_products) === 0 && route.pdv_id && rb.brand_id) {
           const added = await hydrateRouteBrandProducts(req.params.id, rb.id, route.pdv_id, rb.brand_id);
           if (added > 0) needsRefetch = true;
         }
@@ -5307,7 +5389,10 @@ router.put('/promotor/executions/:id', promotorAuth, async (req, res) => {
     const result = await query(
       `UPDATE route_product_executions SET checked=COALESCE($2,checked), qty_store=COALESCE($3,qty_store),
        qty_stock=COALESCE($4,qty_stock), exposure_point=COALESCE($5,exposure_point),
-       observation=COALESCE($6,observation), status=COALESCE($7,status),
+       observation=COALESCE($6,observation),
+       -- Rota já concluída: um toque no produto não pode reabrir o item.
+       status=CASE WHEN status='completed' AND EXISTS (SELECT 1 FROM merch_routes r WHERE r.id=route_product_executions.route_id AND r.status='completed')
+                   THEN status ELSE COALESCE($7,status) END,
        executed_by=$8, executed_at=NOW(), updated_at=NOW()
        WHERE id=$1 RETURNING *, (COALESCE(qty_store,0) + COALESCE(qty_stock,0)) as qty_total`,
       [req.params.id, checked, qty_store, qty_stock, exposure_point, observation, status, req.employeeId]
@@ -5938,16 +6023,31 @@ router.post('/promotor/routes/:id/checkout', promotorAuth, async (req, res) => {
       });
     }
 
-    // Check pending items (se checkin_only, não conta produtos pois não deve haver nenhum)
-    const pending = allBrandsCheckinOnly
-      ? { rows: [{ cnt: 0 }] }
-      : await query(
-          // Ignora produtos de marca que saiu da rota (sem route_brand): o app não os mostra.
-          `SELECT COUNT(*) as cnt FROM route_product_executions rpe
-            WHERE rpe.route_id=$1 AND rpe.status != 'completed'
-              AND (rpe.route_brand_id IS NULL OR EXISTS (SELECT 1 FROM route_brands rb WHERE rb.id = rpe.route_brand_id))`,
-          [req.params.id]
-        );
+    // A rota só fecha com tudo feito. Antes o servidor contava os pendentes,
+    // registrava no log e concluía assim mesmo: bastava o app achar que uma
+    // foto tinha subido para a rota fechar com marca em 74%.
+    // Reenvio de uma conclusão já aceita passa direto.
+    let pendingItems = [];
+    let photoOnlyDone = [];
+    if (!allBrandsCheckinOnly && route.status !== 'completed') {
+      try {
+        ({ pending: pendingItems, photoOnlyDone } = await calculateRouteExecutionProgress(req.params.id));
+      } catch (e) {
+        // Banco antigo sem alguma coluna/tabela: registra e não trava a operação.
+        if (e?.code !== '42P01' && e?.code !== '42703') throw e;
+        logError('promotor.checkout.pending_check', e);
+      }
+      if (pendingItems.length > 0) {
+        logWarn('promotor.checkout.incomplete', { routeId: req.params.id, employeeId: req.employeeId, pending: pendingItems.slice(0, 20) });
+        return res.status(409).json({
+          error: 'route_incomplete',
+          message: `Ainda falta concluir: ${describeRoutePending(pendingItems)}.`,
+          pending: pendingItems,
+        });
+      }
+      await settlePhotoOnlyProducts(req.params.id, photoOnlyDone, req.employeeId)
+        .catch((e) => logWarn('promotor.checkout.settle_failed', { routeId: req.params.id, error: e?.message }));
+    }
 
     // Complete the route
     const result = await query(
@@ -5981,7 +6081,7 @@ router.post('/promotor/routes/:id/checkout', promotorAuth, async (req, res) => {
         await query(
           `INSERT INTO pdv_visit_timeline (visit_id, route_id, event_type, event_data, performed_by)
            VALUES ($1,$2,'route_completed',$3,$4)`,
-          [visitId, req.params.id, JSON.stringify({ pending_items: parseInt(pending.rows[0].cnt) }), req.employeeId]
+          [visitId, req.params.id, JSON.stringify({ pending_items: pendingItems.length }), req.employeeId]
         );
       }
     } catch (e) { if (e.code !== '42P01') logError('promotor.checkout.timeline', e); }
@@ -6005,7 +6105,7 @@ router.post('/promotor/routes/:id/checkout', promotorAuth, async (req, res) => {
     await query(
       `INSERT INTO route_execution_logs (route_id, action, details, performed_by, source)
        VALUES ($1,'route_completed',$2,$3,'app')`,
-      [req.params.id, JSON.stringify({ latitude, longitude, pending: pending.rows[0].cnt, remaining_at_pdv: remainingRoutesAtPdv }), req.employeeId]
+      [req.params.id, JSON.stringify({ latitude, longitude, pending: pendingItems.length, remaining_at_pdv: remainingRoutesAtPdv }), req.employeeId]
     );
 
     // Fire-and-forget: envia resumo por e-mail para contatos da marca
@@ -6420,6 +6520,9 @@ router.post('/promotor/routes/:routeId/categories/:catId/extra-point', promotorA
     // Verify route belongs to promoter
     const route = await query(`SELECT r.* FROM merch_routes r WHERE r.id=$1 AND ${canWorkRoute('r', '$2')}`, [routeId, req.employeeId]);
     if (!route.rows.length) return res.status(404).json({ error: 'Rota não encontrada' });
+    if (route.rows[0].status === 'completed') {
+      return res.status(409).json({ error: 'route_completed', message: 'Esta rota já foi concluída. Não é possível incluir ponto extra.' });
+    }
     if (!(await requireRouteCheckin(req, res, routeId))) return;
 
     // Insert duplicate executions for extra point

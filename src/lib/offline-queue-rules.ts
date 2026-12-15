@@ -71,7 +71,7 @@ export function findBlockingCall<T extends QueueItem>(call: T, all: T[]): T | un
   if (after) return alive.find((o) => o.url.endsWith(`${after[1]}/photo`));
 
   if (routeId && call.url.endsWith(`/promotor/routes/${routeId}/checkout`)) {
-    return alive.find((o) => o.url.includes(`/promotor/routes/${routeId}/categories/`)) ||
+    return alive.find((o) => o.url.includes(`/promotor/routes/${routeId}/categories/`) || o.url.endsWith(`/promotor/routes/${routeId}/photos`)) ||
       earlier.find((o) => o.url.includes('/promotor/executions/'));
   }
 
