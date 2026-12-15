@@ -14,6 +14,38 @@ const mondayOf = (date) => addDays(date, -((weekdayOf(date) + 6) % 7));
 
 const sortedWeekdays = (list) => [...new Set((Array.isArray(list) ? list : []).map(Number))].sort((a, b) => a - b);
 
+// Séries sem data final: as rotas são criadas pelo menos 3 meses à frente (mais um
+// intervalo, para séries espaçadas sempre terem a próxima visita) e a rotina
+// diária renewOpenSeries vai completando.
+const OPEN_SERIES_MONTHS = 3;
+
+export function addMonthsClamped(date, months) {
+  const d = new Date(`${date}T12:00:00Z`);
+  const day = d.getUTCDate();
+  d.setUTCDate(1);
+  d.setUTCMonth(d.getUTCMonth() + months);
+  const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  d.setUTCDate(Math.min(day, last)); // dia 31 vira 30/28 só nos meses curtos
+  return d.toISOString().slice(0, 10);
+}
+
+export function openEndedUntil(from, type, interval) {
+  const n = Math.max(1, Number(interval) || 1);
+  if (type === 'monthly') return addMonthsClamped(from, OPEN_SERIES_MONTHS + n);
+  return addDays(addMonthsClamped(from, OPEN_SERIES_MONTHS), type === 'weekly' ? 7 * n : Math.max(7, n));
+}
+
+// Série antiga sem data final: a criação parava em 3 meses. Se as últimas rotas
+// ainda existem, ela segue valendo; se o fim sumiu, alguém cancelou a série.
+export function legacySeriesIntact(rows, { type, interval }) {
+  if (rows.length < 2) return false; // uma rota solta não prova uma série
+  const dates = rows.map((r) => r.visit_date).sort();
+  const created = rows.map((r) => new Date(r.created_at).toISOString().slice(0, 10)).sort()[0];
+  const start = created < dates[0] ? created : dates[0];
+  const period = Math.max(1, Number(interval) || 1) * (type === 'monthly' ? 31 : 7);
+  return dates[dates.length - 1] >= addDays(addMonthsClamped(start, OPEN_SERIES_MONTHS), -2 * period);
+}
+
 export function parseRecurrence(value) {
   if (!value) return null;
   if (typeof value === 'object') return value;
@@ -103,8 +135,7 @@ export function generateRouteDates({ visit_date, recurrence_type, recurrence_int
 
   const dates = new Set();
   const startDate = new Date(`${visit_date}T12:00:00Z`);
-  const endDate = recurrence_until ? new Date(`${recurrence_until}T12:00:00Z`) : new Date(startDate);
-  if (!recurrence_until) endDate.setUTCMonth(endDate.getUTCMonth() + 3); // padrão: 3 meses
+  const endDate = new Date(`${recurrence_until || openEndedUntil(visit_date, recurrence_type, recurrence_interval)}T12:00:00Z`);
   const interval = Math.max(1, Number(recurrence_interval) || 1);
   const ymd = (d) => d.toISOString().split('T')[0];
   const current = new Date(startDate);
@@ -113,6 +144,14 @@ export function generateRouteDates({ visit_date, recurrence_type, recurrence_int
     // Parte da segunda-feira: assim a última semana não perde dias quando a
     // data de início cai no fim da semana e a data fim no começo.
     current.setUTCDate(current.getUTCDate() - ((current.getUTCDay() + 6) % 7));
+  }
+  if (recurrence_type === 'monthly') {
+    for (let k = 0; ; k += interval) {
+      const date = addMonthsClamped(visit_date, k);
+      if (date > ymd(endDate)) break;
+      dates.add(date);
+    }
+    return [...dates].sort();
   }
   while (current <= endDate) {
     if (recurrence_type === 'daily') {
@@ -129,9 +168,6 @@ export function generateRouteDates({ visit_date, recurrence_type, recurrence_int
         dates.add(ymd(current));
       }
       current.setUTCDate(current.getUTCDate() + 7 * interval);
-    } else if (recurrence_type === 'monthly') {
-      dates.add(ymd(current));
-      current.setUTCMonth(current.getUTCMonth() + interval);
     } else {
       break;
     }

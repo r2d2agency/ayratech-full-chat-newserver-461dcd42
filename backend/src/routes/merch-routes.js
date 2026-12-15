@@ -8,7 +8,7 @@ import { logInfo, logError, logWarn } from '../logger.js';
 import {
   MAX_SERIES_DATES, checklistsForWeekday, computeBrandWeekdays, diffSeries, generateRouteDates,
   inferBrandsConfig, normalizeBrandChecklists, normalizeBrandsConfig, parseRecurrence,
-  pickLegacySeries, planSeries, sameSeriesConfig,
+  legacySeriesIntact, openEndedUntil, pickLegacySeries, planSeries, sameSeriesConfig,
 } from '../lib/route-series.js';
 import { sendStockCountSummaryForRoute } from './stock-count.js';
 import { validatePdvLocation, ensurePdvGeofenceColumn } from '../lib/geofence.js';
@@ -830,16 +830,25 @@ router.post('/routes', async (req, res) => {
       ? computeBrandWeekdays(filteredMultiBrands)
       : {};
 
+    // Sem data final a série não acaba: cria os próximos meses agora e a rotina
+    // diária cria os seguintes.
+    const seriesId = crypto.randomUUID();
+    const openEnded = ['daily', 'weekly', 'monthly'].includes(recurrence_type) && !recurrence_until;
+    const seriesUntil = openEnded ? openEndedUntil(visit_date, recurrence_type, recurrence_interval) : recurrence_until;
     const dates = generateRouteDates({
-      visit_date, recurrence_type, recurrence_interval, recurrence_until, recurrence_weekdays,
+      visit_date, recurrence_type, recurrence_interval, recurrence_until: seriesUntil, recurrence_weekdays,
       brands: filteredMultiBrands,
     });
+    if (openEnded) {
+      await ensureSeriesTable();
+      await openSeriesRecord(query, { seriesId, orgId, type: recurrence_type, interval: recurrence_interval, anchor: visit_date, until: seriesUntil });
+    }
 
     const recurrence = (recurrence_type && recurrence_type !== 'none')
       ? JSON.stringify({
-          type: recurrence_type, interval: recurrence_interval || 1, until: recurrence_until, weekdays: recurrence_weekdays,
+          type: recurrence_type, interval: recurrence_interval || 1, until: recurrence_until || '', weekdays: recurrence_weekdays,
           // Identifica a série e guarda a configuração, para a edição abrir igual à criação
-          series_id: crypto.randomUUID(),
+          series_id: seriesId,
           ...(hasBrandsArray ? { brands: normalizeBrandsConfig(filteredMultiBrands) } : {}),
         })
       : null;
@@ -1326,6 +1335,48 @@ async function attachRouteBrands(rows, q) {
   }
 }
 
+// Séries sem data final. `generated_until` é até onde as rotas já foram
+// criadas: uma rota excluída antes dessa data não volta.
+let seriesTableReady = null;
+function ensureSeriesTable() {
+  if (!seriesTableReady) {
+    seriesTableReady = query(`CREATE TABLE IF NOT EXISTS merch_route_series (
+      series_id UUID PRIMARY KEY,
+      organization_id UUID NOT NULL,
+      recurrence_type VARCHAR(20) NOT NULL,
+      recurrence_interval INT NOT NULL DEFAULT 1,
+      anchor_date DATE NOT NULL,
+      generated_until DATE NOT NULL,
+      active BOOLEAN NOT NULL DEFAULT true,
+      ended_reason TEXT,
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    )`).catch((e) => { seriesTableReady = null; throw e; });
+  }
+  return seriesTableReady;
+}
+
+const openSeriesRecord = (q, { seriesId, orgId, type, interval, anchor, until, active = true, reason = null }) => q(
+  `INSERT INTO merch_route_series (series_id, organization_id, recurrence_type, recurrence_interval, anchor_date, generated_until, active, ended_reason)
+   VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+   ON CONFLICT (series_id) DO UPDATE SET recurrence_type=EXCLUDED.recurrence_type, recurrence_interval=EXCLUDED.recurrence_interval,
+     anchor_date=EXCLUDED.anchor_date, generated_until=EXCLUDED.generated_until, active=EXCLUDED.active,
+     ended_reason=EXCLUDED.ended_reason, updated_at=NOW()`,
+  [seriesId, orgId, type, Number(interval) || 1, anchor, until, active, reason]
+);
+
+const endSeries = (q, seriesIds, reason) => q(
+  'UPDATE merch_route_series SET active=false, ended_reason=$2, updated_at=NOW() WHERE series_id = ANY($1::uuid[]) AND active',
+  [seriesIds, reason]
+);
+
+// Excluir "esta e todas futuras" cancela a série: ela não pode ser renovada.
+async function endSeriesOfRoutes(routeIds, reason) {
+  await ensureSeriesTable();
+  const rows = (await query('SELECT DISTINCT recurrence::text AS recurrence FROM merch_routes WHERE id = ANY($1::uuid[]) AND recurrence IS NOT NULL', [routeIds])).rows;
+  const ids = [...new Set(rows.map((r) => parseRecurrence(r.recurrence)?.series_id).filter(Boolean))];
+  if (ids.length > 0) await endSeries(query, ids, reason);
+}
+
 // Outras rotas recorrentes do mesmo promotor e PDV, só com marcas desta série, que
 // não fazem parte dela (série duplicada ou antiga que ficou dividida). Só entram na
 // alteração se a pessoa marcar: podem ser uma segunda visita de verdade.
@@ -1384,6 +1435,10 @@ async function loadRouteSeries(routeId, orgId, q = query) {
     brands = inferBrandsConfig(sample.length > 0 ? sample : [base], refRec.type);
   }
   const lastDate = rows[rows.length - 1].visit_date;
+  // Sem data final fica vazio, a não ser que a série já tenha sido cancelada.
+  const ended = refRec.series_id && !refRec.until && (await q(
+    'SELECT 1 FROM merch_route_series WHERE series_id=$1 AND NOT active', [refRec.series_id]
+  )).rows.length > 0;
   return {
     base, rows, today, isOpen, future,
     seriesId: rec?.series_id || null,
@@ -1391,7 +1446,7 @@ async function loadRouteSeries(routeId, orgId, q = query) {
       visit_date: future[0]?.visit_date || from,
       recurrence_type: refRec.type || 'none',
       recurrence_interval: refRec.interval || 1,
-      recurrence_until: refRec.until || (lastDate > from ? lastDate : from),
+      recurrence_until: refRec.until || (ended ? (lastDate > from ? lastDate : from) : ''),
       brands,
     },
   };
@@ -1452,6 +1507,7 @@ router.get('/routes/:id/series', async (req, res) => {
     const org = await getOrgInfo(req.userId);
     if (!org?.organization_id) return res.status(403).json({ error: 'Sem organização' });
     await ensureChecklistMergeColumns();
+    await ensureSeriesTable();
     const series = await loadRouteSeries(req.params.id, org.organization_id);
     if (!series) return res.status(404).json({ error: 'Rota não encontrada' });
     res.json({ ...series.config, future_count: series.future.length });
@@ -1473,11 +1529,13 @@ router.put('/routes/:id/series', async (req, res) => {
     }
     if (!isDate(body.visit_date)) return res.status(400).json({ error: 'Informe a data de início.' });
     const recurring = ['daily', 'weekly', 'monthly'].includes(body.recurrence_type);
-    if (recurring && !isDate(body.recurrence_until)) return res.status(400).json({ error: 'Informe até quando a série se repete.' });
-    if (recurring && body.recurrence_until < body.visit_date) {
+    const openEnded = recurring && !body.recurrence_until;
+    const dated = recurring && !openEnded;
+    if (dated && !isDate(body.recurrence_until)) return res.status(400).json({ error: 'Data final inválida.' });
+    if (dated && body.recurrence_until < body.visit_date) {
       return res.status(400).json({ error: 'A data fim não pode ser anterior à data de início.' });
     }
-    const days = recurring ? (new Date(body.recurrence_until) - new Date(body.visit_date)) / 86400000 : 0;
+    const days = dated ? (new Date(body.recurrence_until) - new Date(body.visit_date)) / 86400000 : 0;
     if (days > 3 * 366) return res.status(400).json({ error: 'A série pode ter no máximo 3 anos.' });
 
     const inactive = await query(`SELECT name FROM merch_brands WHERE id = ANY($1::uuid[]) AND status IS DISTINCT FROM 'active'`, [brands.map((b) => b.brand_id)]);
@@ -1487,6 +1545,7 @@ router.put('/routes/:id/series', async (req, res) => {
 
     await ensureRouteBrandsTables();
     await ensureChecklistMergeColumns();
+    await ensureSeriesTable();
     client = await pool.connect();
     const q = (sql, params) => client.query(sql, params);
     await q('BEGIN');
@@ -1495,6 +1554,7 @@ router.put('/routes/:id/series', async (req, res) => {
     // Trava a série para um check-in não acontecer no meio da alteração
     const first = await loadRouteSeries(req.params.id, orgId, q);
     if (!first) return await fail(404, 'Rota não encontrada');
+    if (first.seriesId) await q('SELECT 1 FROM merch_route_series WHERE series_id=$1 FOR UPDATE', [first.seriesId]);
     await q('SELECT id FROM merch_routes WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE', [first.rows.map((r) => r.id)]);
     const series = await loadRouteSeries(req.params.id, orgId, q);
     const { base, config, today, rows, isOpen } = series;
@@ -1509,7 +1569,7 @@ router.put('/routes/:id/series', async (req, res) => {
       visit_date: body.visit_date,
       recurrence_type: recurring ? body.recurrence_type : 'none',
       recurrence_interval: Number(body.recurrence_interval) || 1,
-      recurrence_until: recurring ? body.recurrence_until : '',
+      recurrence_until: dated ? body.recurrence_until : '',
       brands,
     };
     const start = body.visit_date < base.visit_date ? body.visit_date : base.visit_date;
@@ -1542,8 +1602,14 @@ router.put('/routes/:id/series', async (req, res) => {
     const scheduleChanged = fromToday || included.length > 0 || !sameSeriesConfig(target, config);
     const pdvChanged = body.pdv_id !== base.pdv_id;
     let diff = { update: open.map((row) => ({ row, brands: row.brands })), create: [], remove: [] };
+    let generatedUntil = null;
+    if (openEnded) {
+      const horizon = openEndedUntil(target.visit_date > today ? target.visit_date : today, target.recurrence_type, target.recurrence_interval);
+      const last = open.reduce((max, r) => (r.visit_date > max ? r.visit_date : max), '');
+      generatedUntil = last > horizon ? last : horizon; // não encurta o que já existe
+    }
     if (scheduleChanged) {
-      const plan = planSeries(target);
+      const plan = planSeries({ ...target, recurrence_until: generatedUntil || target.recurrence_until });
       if (plan.length > MAX_SERIES_DATES) return await fail(400, `A série teria ${plan.length} rotas. O máximo é ${MAX_SERIES_DATES}.`);
       diff = diffSeries(plan, open, kept, cutoff);
       if (diff.update.length + diff.create.length === 0) {
@@ -1558,6 +1624,7 @@ router.put('/routes/:id/series', async (req, res) => {
       removed_dates: diff.remove.map((r) => r.visit_date).slice(0, 60),
       earlier_dates: earlier.map((r) => r.visit_date),
       related: related.map((r) => ({ id: r.id, visit_date: r.visit_date, scheduled_time: r.scheduled_time })),
+      open_ended: openEnded,
     };
     if (body.preview) {
       await q('ROLLBACK');
@@ -1639,6 +1706,22 @@ router.put('/routes/:id/series', async (req, res) => {
         );
       }
     }
+    if (!openEnded) await endSeries(q, [seriesId], 'Série com data final');
+    else if (scheduleChanged) {
+      await openSeriesRecord(q, {
+        seriesId, orgId, type: target.recurrence_type, interval: target.recurrence_interval, anchor: target.visit_date, until: generatedUntil,
+      });
+    } else {
+      // Só dados da rota mudaram: registra a série antiga sem mexer na atual
+      await q(
+        `INSERT INTO merch_route_series (series_id, organization_id, recurrence_type, recurrence_interval, anchor_date, generated_until)
+         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (series_id) DO NOTHING`,
+        [seriesId, orgId, target.recurrence_type, target.recurrence_interval, target.visit_date, rows[rows.length - 1].visit_date]
+      );
+    }
+    // Séries cujas rotas foram juntadas a esta não seguem por conta própria
+    const merged = [...new Set(included.map((r) => parseRecurrence(r.recurrence)?.series_id).filter((s) => s && s !== seriesId))];
+    if (merged.length > 0) await endSeries(q, merged, 'Juntada a outra série');
     await q('COMMIT');
     logInfo('routes.series_updated', { base_route: base.id, series_id: seriesId, ...summary, removed_dates: undefined, moved_dates: undefined, earlier_dates: undefined, related: included.length });
     res.json(summary);
@@ -1650,6 +1733,225 @@ router.put('/routes/:id/series', async (req, res) => {
     client?.release();
   }
 });
+
+// ===== RENOVAÇÃO DAS SÉRIES SEM DATA FINAL =====
+// Roda todo dia (index.js). Cria as próximas rotas de cada série, copiando o
+// promotor, o horário e as marcas das rotas futuras atuais. Para quando a série
+// é cancelada: "esta e todas futuras" excluídas, data final informada, ou
+// nenhuma rota futura restante (PDV desativado, marca desvinculada).
+
+const SERIES_RENEWAL_LOCK = 7412026;
+const MIN_RENEWAL_DAYS = 7; // completa de semana em semana, para não refazer tudo todo dia
+const daysBetween = (a, b) => Math.round((new Date(`${b}T12:00:00Z`) - new Date(`${a}T12:00:00Z`)) / 86400000);
+
+async function renewSeries(seriesId, today, { resumeExpired = false } = {}) {
+  const client = await pool.connect();
+  const q = (sql, params) => client.query(sql, params);
+  const stop = async (reason) => {
+    await endSeries(q, [seriesId], reason);
+    await q('COMMIT');
+    logInfo('routes.series_ended', { series_id: seriesId, reason });
+    return { ended: true };
+  };
+  try {
+    await q('BEGIN');
+    const rec = (await q(
+      `SELECT organization_id, recurrence_type, recurrence_interval, anchor_date::text AS anchor, generated_until::text AS generated_until
+         FROM merch_route_series WHERE series_id=$1 AND active FOR UPDATE`, [seriesId]
+    )).rows[0];
+    if (!rec) { await q('ROLLBACK'); return {}; }
+    const orgId = rec.organization_id;
+    const rows = (await q(
+      `SELECT ${SERIES_COLUMNS} FROM merch_routes WHERE organization_id=$1 AND recurrence::text LIKE $2 ORDER BY visit_date`,
+      [orgId, `%${seriesId}%`]
+    )).rows;
+    const open = rows.filter((r) => isOpenRoute(r) && r.visit_date > today);
+    if (open.length === 0 && !(resumeExpired && rows.length > 0)) return await stop('Sem rotas futuras');
+
+    const recent = (open.length > 0 ? open : rows).slice(-60);
+    await attachRouteBrands(recent, q);
+    const latest = recent[recent.length - 1];
+    const config = parseRecurrence(latest.recurrence) || {};
+    if (!config.type || config.type === 'none' || config.until) return await stop('Série com data final');
+
+    // Troca de promotor ou horário em um único dia não vira regra: vale o mais comum
+    const sign = (r) => [r.promoter_id, r.pdv_id, r.scheduled_time].join('|');
+    const sample = recent.filter((r) => JSON.stringify(r.recurrence) === JSON.stringify(latest.recurrence)).slice(-8);
+    const votes = {};
+    for (const r of sample) votes[sign(r)] = (votes[sign(r)] || 0) + 1;
+    const top = Math.max(...Object.values(votes));
+    const base = [...sample].reverse().find((r) => votes[sign(r)] === top);
+
+    let brands = normalizeBrandsConfig(config.brands);
+    if (brands.length === 0) brands = (await loadRouteSeries(base.id, orgId, q)).config.brands;
+    // Marca retirada das rotas futuras (inativada ou desvinculada) não volta
+    const present = new Set(recent.flatMap((r) => r.brands.map((b) => b.brand_id)));
+    const active = new Set((await q(
+      `SELECT id FROM merch_brands WHERE id = ANY($1::uuid[]) AND status='active'`, [brands.map((b) => b.brand_id)]
+    )).rows.map((r) => r.id));
+    brands = brands.filter((b) => present.has(b.brand_id) && active.has(b.brand_id));
+    const pdv = (await q('SELECT active FROM pdvs WHERE id=$1', [base.pdv_id])).rows[0];
+    const promoter = (await q('SELECT status FROM employees WHERE id=$1', [base.promoter_id])).rows[0];
+    const paused = brands.length === 0 ? 'marca inativa'
+      : !pdv || pdv.active === false ? 'PDV desativado'
+        : !promoter || promoter.status === 'desligado' ? 'promotor desligado' : null;
+    if (paused) {
+      // Não avança: quando a pendência for resolvida, a próxima rodada completa
+      await q('ROLLBACK');
+      logWarn('routes.series_paused', { series_id: seriesId, reason: paused });
+      return { paused: true };
+    }
+
+    const target = openEndedUntil(today, config.type, config.interval);
+    const plan = planSeries({
+      visit_date: rec.anchor, recurrence_type: config.type, recurrence_interval: config.interval || 1, recurrence_until: target, brands,
+    }).filter((item) => item.date > rec.generated_until && item.date > today);
+
+    // Nunca cria uma segunda rota igual no mesmo dia (série repetida ou refeita à mão)
+    const same = plan.length === 0 ? [] : (await q(
+      `SELECT ${SERIES_COLUMNS} FROM merch_routes
+        WHERE organization_id=$1 AND promoter_id=$2 AND pdv_id=$3 AND visit_date BETWEEN $4 AND $5
+          AND scheduled_time IS NOT DISTINCT FROM $6::time AND status NOT IN ('cancelled','canceled')`,
+      [orgId, base.promoter_id, base.pdv_id, plan[0].date, plan[plan.length - 1].date, base.scheduled_time]
+    )).rows;
+    if (same.length > 0) await attachRouteBrands(same, q);
+    const validChecklists = new Set((await q(
+      'SELECT id FROM brand_checklists WHERE brand_id = ANY($1::uuid[]) AND active=true', [brands.map((b) => b.brand_id)]
+    )).rows.map((r) => r.id));
+
+    const isMulti = brands.length > 1;
+    const recurrence = JSON.stringify({ type: config.type, interval: config.interval || 1, until: '', series_id: seriesId, brands });
+    let created = 0;
+    for (const item of plan) {
+      const taken = same.some((r) => r.visit_date === item.date && r.brands.some((b) => item.brands.some((x) => x.brand_id === b.brand_id)));
+      if (taken) continue;
+      // Checklist desativado: lista vazia faz usar o checklist ativo da marca
+      const dayBrands = item.brands.map((b) => ({ ...b, checklist_ids: b.checklist_ids.filter((c) => validChecklists.has(c)) }));
+      const ins = await q(
+        `INSERT INTO merch_routes (organization_id, promoter_id, supervisor_id, pdv_id, brand_id, visit_date, scheduled_time,
+           window_start, window_end, estimated_duration_min, priority, visit_type, recurrence, notes, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
+        [orgId, base.promoter_id, base.supervisor_id, base.pdv_id, isMulti ? null : dayBrands[0].brand_id, item.date,
+          base.scheduled_time, base.window_start, base.window_end, base.estimated_duration_min || 60,
+          base.priority || 'normal', base.visit_type || 'regular', recurrence, base.notes, base.created_by]
+      );
+      await writeRouteBrands(q, { routeId: ins.rows[0].id, orgId, pdvId: base.pdv_id, brands: dayBrands, isMulti });
+      created++;
+    }
+    await q('UPDATE merch_route_series SET generated_until=GREATEST(generated_until, $2::date), updated_at=NOW() WHERE series_id=$1', [seriesId, target]);
+    await q('COMMIT');
+    return { created };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    logError('routes.series_renew', err, { series_id: seriesId });
+    return { failed: true };
+  } finally {
+    client.release();
+  }
+}
+
+// Séries criadas antes desta rotina, sem data final: paravam em 3 meses. Entram
+// na renovação as que ainda têm o fim original no lugar, inclusive as que
+// acabaram nos últimos 30 dias e não foram refeitas.
+async function adoptLegacySeries(today) {
+  const known = new Set((await query('SELECT series_id FROM merch_route_series')).rows.map((r) => r.series_id));
+  const seen = new Set();
+  const expired = new Set();
+  let adopted = 0;
+  for (let pass = 0; pass < 50; pass++) {
+    const candidates = (await query(
+      `SELECT DISTINCT ON (organization_id, promoter_id, pdv_id, created_by, recurrence::text) id, organization_id, recurrence
+         FROM merch_routes
+        WHERE visit_date >= $1::date - 30 AND recurrence IS NOT NULL
+          AND recurrence::text !~ '"until": ?"[0-9]' AND recurrence::text ~ '"(daily|weekly|monthly)"'
+          AND created_at < NOW() - INTERVAL '10 minutes' AND NOT (id = ANY($2::uuid[]))
+        ORDER BY organization_id, promoter_id, pdv_id, created_by, recurrence::text, visit_date`,
+      [today, [...seen]]
+    )).rows.filter((r) => {
+      const rec = parseRecurrence(r.recurrence);
+      return rec?.type && rec.type !== 'none' && !rec.until && !(rec.series_id && known.has(rec.series_id));
+    });
+    if (candidates.length === 0) break;
+    for (const candidate of candidates) {
+      seen.add(candidate.id);
+      const client = await pool.connect();
+      const q = (sql, params) => client.query(sql, params);
+      try {
+        await q('BEGIN');
+        const series = await loadRouteSeries(candidate.id, candidate.organization_id, q);
+        const rec = parseRecurrence(series?.base.recurrence);
+        if (!rec || (rec.series_id && known.has(rec.series_id))) { await q('ROLLBACK'); continue; }
+        const { rows, base } = series;
+        const seriesId = rec.series_id || crypto.randomUUID();
+        const upcoming = rows.filter((r) => isOpenRoute(r) && r.visit_date > today);
+        let active = legacySeriesIntact(rows, rec);
+        let reason = active ? null : 'Cancelada antes da renovação automática';
+        if (active && upcoming.length === 0) {
+          // Já acabou: só retoma se ninguém refez a rota desta loja com as mesmas marcas
+          const others = (await q(
+            `SELECT ${SERIES_COLUMNS} FROM merch_routes WHERE organization_id=$1 AND pdv_id=$2 AND visit_date > $3::date
+               AND status = ANY($4::text[]) AND NOT (id = ANY($5::uuid[]))`,
+            [candidate.organization_id, base.pdv_id, today, SERIES_OPEN_STATUSES, rows.map((r) => r.id)]
+          )).rows;
+          await attachRouteBrands(others, q);
+          const own = new Set(rows.flatMap((r) => r.brands.map((b) => b.brand_id)));
+          if (others.some((r) => r.brands.some((b) => own.has(b.brand_id)))) { active = false; reason = 'Refeita em outra série'; }
+        }
+        const first = upcoming[0] || rows[rows.length - 1];
+        const config = (await loadRouteSeries(first.id, candidate.organization_id, q)).config;
+        if (config.brands.length === 0) { active = false; reason = 'Sem marcas'; }
+        for (const row of rows) {
+          await q('UPDATE merch_routes SET recurrence=$2 WHERE id=$1', [row.id, JSON.stringify({
+            ...parseRecurrence(row.recurrence), series_id: seriesId, ...(active ? { brands: config.brands } : {}),
+          })]);
+        }
+        await openSeriesRecord(q, {
+          seriesId, orgId: candidate.organization_id, type: rec.type, interval: rec.interval,
+          anchor: first.visit_date, until: rows[rows.length - 1].visit_date, active, reason,
+        });
+        await q('COMMIT');
+        known.add(seriesId);
+        if (active) { adopted++; if (upcoming.length === 0) expired.add(seriesId); }
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        logError('routes.series_adopt', err, { route_id: candidate.id });
+      } finally {
+        client.release();
+      }
+    }
+  }
+  return { adopted, expired };
+}
+
+export async function renewOpenSeries() {
+  await ensureRouteBrandsTables();
+  await ensureChecklistMergeColumns();
+  await ensureSeriesTable();
+  // Uma rodada por vez, mesmo com mais de um servidor no ar
+  const guard = await pool.connect();
+  let locked = false;
+  try {
+    locked = (await guard.query('SELECT pg_try_advisory_lock($1) AS ok', [SERIES_RENEWAL_LOCK])).rows[0].ok;
+    if (!locked) return null;
+    const today = (await query(`SELECT (NOW() AT TIME ZONE 'America/Sao_Paulo')::date::text AS today`)).rows[0].today;
+    const { adopted, expired } = await adoptLegacySeries(today);
+    const list = (await query(
+      'SELECT series_id, recurrence_type, recurrence_interval, generated_until::text AS generated_until FROM merch_route_series WHERE active'
+    )).rows;
+    const total = { series: list.length, adopted, resumed: expired.size, created: 0, ended: 0, paused: 0, failed: 0 };
+    for (const s of list) {
+      if (daysBetween(s.generated_until, openEndedUntil(today, s.recurrence_type, s.recurrence_interval)) < MIN_RENEWAL_DAYS) continue;
+      const r = await renewSeries(s.series_id, today, { resumeExpired: expired.has(s.series_id) });
+      total.created += r.created || 0;
+      for (const k of ['ended', 'paused', 'failed']) if (r[k]) total[k]++;
+    }
+    logInfo('routes.series_renewed', total);
+    return total;
+  } finally {
+    if (locked) await guard.query('SELECT pg_advisory_unlock($1)', [SERIES_RENEWAL_LOCK]).catch(() => {});
+    guard.release();
+  }
+}
 
 // Admin/Supervisor: Manually complete a route
 router.post('/routes/:id/complete', async (req, res) => {
@@ -1790,6 +2092,7 @@ router.post('/routes/bulk-delete', async (req, res) => {
         );
         for (const f of sel.rows) futureIds.push(f.id);
       }
+      await endSeriesOfRoutes([...ids, ...futureIds], 'Rotas futuras excluídas');
     }
     const allIds = Array.from(new Set([...ids, ...futureIds]));
 
@@ -2042,6 +2345,7 @@ router.delete('/routes/:id', async (req, res) => {
         [orgId, r.promoter_id, r.pdv_id, r.brand_id, r.visit_date]
       );
       ids = Array.from(new Set([req.params.id, ...sel.rows.map(x => x.id)]));
+      await endSeriesOfRoutes(ids, 'Rotas futuras excluídas');
     }
 
     // Apagar dependências (FKs sem cascade)

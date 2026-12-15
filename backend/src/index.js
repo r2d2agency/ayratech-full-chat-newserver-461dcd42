@@ -774,6 +774,19 @@ app.listen(PORT, () => {
       }
     }, { timezone: 'America/Sao_Paulo' });
     console.log('🕔 Punch auto-exit started - checks every minute');
+
+    // Rotas recorrentes sem data final: cria as próximas - daily, e logo após subir
+    const renewRouteSeries = async () => {
+      try {
+        const { renewOpenSeries } = await import('./routes/merch-routes.js');
+        await renewOpenSeries();
+      } catch (error) {
+        console.error('🔁 [CRON] Error renewing route series:', error);
+      }
+    };
+    cron.schedule('20 3 * * *', renewRouteSeries, { timezone: 'America/Sao_Paulo' });
+    setTimeout(renewRouteSeries, 2 * 60 * 1000);
+    console.log('🔁 Route series renewal started - runs daily at 3:20 AM');
   }).catch((error) => {
     databaseInitError = error?.message || 'Database initialization failed';
     console.error('🛑 Database initialization crashed. API remains online in degraded mode:', error);

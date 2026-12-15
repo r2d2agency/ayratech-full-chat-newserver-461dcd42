@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  computeBrandWeekdays, diffSeries, generateRouteDates, inferBrandsConfig, pickLegacySeries, planSeries, sameSeriesConfig,
+  computeBrandWeekdays, diffSeries, generateRouteDates, inferBrandsConfig, legacySeriesIntact, openEndedUntil, pickLegacySeries, planSeries, sameSeriesConfig,
 } from '../backend/src/lib/route-series.js';
 
 const weekly = { visit_date: '2026-12-07', recurrence_type: 'weekly', recurrence_interval: 1, recurrence_until: '2026-12-20' };
@@ -79,4 +79,21 @@ test('seg/qua/sex com checklists marcados só na sexta cria os três dias', () =
   });
   assert.deepEqual(plan.map((p) => p.date), ['2026-12-07', '2026-12-09', '2026-12-11']);
   assert.deepEqual(plan[0].brands, [{ brand_id: 'a', checklist_ids: ['x'] }, { brand_id: 'b', checklist_ids: ['y'] }]);
+});
+
+test('sem data final cria ao menos 3 meses à frente', () => {
+  for (const type of ['daily', 'weekly', 'monthly']) assert.ok(openEndedUntil('2026-12-15', type, 1) >= '2027-03-22', type);
+  const dates = generateRouteDates({ ...weekly, visit_date: '2026-12-15', recurrence_until: '', brands: [brand('a', [2])] });
+  assert.equal(dates.at(-1), '2027-03-16');
+});
+
+test('mensal no dia 31 volta ao dia 31 depois de fevereiro', () => {
+  const dates = generateRouteDates({ visit_date: '2027-01-31', recurrence_type: 'monthly', recurrence_interval: 1, recurrence_until: '2027-05-31' });
+  assert.deepEqual(dates, ['2027-01-31', '2027-02-28', '2027-03-31', '2027-04-30', '2027-05-31']);
+});
+
+test('série antiga com o fim no lugar segue; com o fim excluído, não', () => {
+  const rows = generateRouteDates({ ...weekly, recurrence_until: '2027-03-07', brands: [brand('a', [1, 3])] }).map((visit_date: string) => ({ visit_date, created_at: '2026-12-07T12:00:00Z' }));
+  assert.ok(legacySeriesIntact(rows, { type: 'weekly', interval: 1 }));
+  assert.ok(!legacySeriesIntact(rows.slice(0, 6), { type: 'weekly', interval: 1 }));
 });

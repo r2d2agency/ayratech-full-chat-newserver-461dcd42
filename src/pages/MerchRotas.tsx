@@ -68,7 +68,7 @@ const listDates = (dates: string[]) =>
 
 const describeRecurrence = (series: any): string => {
   const n = Number(series.recurrence_interval) || 1;
-  const until = series.recurrence_until ? ` até ${format(parseISO(series.recurrence_until), 'dd/MM/yyyy')}` : '';
+  const until = series.recurrence_until ? ` até ${format(parseISO(series.recurrence_until), 'dd/MM/yyyy')}` : ', sem data final';
   if (series.recurrence_type === 'daily') return `${n > 1 ? `A cada ${n} dias` : 'Todos os dias'}${until}`;
   if (series.recurrence_type === 'monthly') return `${n > 1 ? `A cada ${n} meses` : 'Todo mês'}, dia ${Number(series.visit_date.slice(8, 10))}${until}`;
   if (series.recurrence_type === 'weekly') {
@@ -1004,6 +1004,9 @@ export default function MerchRotas() {
                     </p>
                   )}
                   <p><b>{seriesConfirm?.summary?.created || 0}</b> rota(s) nova(s) serão criadas.</p>
+                  {seriesConfirm?.summary?.open_ended && (
+                    <p>Sem data final: as próximas rotas continuam sendo criadas automaticamente.</p>
+                  )}
                   <p className={cn(seriesConfirm?.summary?.removed > 0 && 'text-destructive')}>
                     <b>{seriesConfirm?.summary?.removed || 0}</b> rota(s) serão removidas
                     {seriesConfirm?.summary?.removed > 0 && (
@@ -1541,6 +1544,7 @@ function RouteFormDialog({ open, route, scope = 'single', series, saving, onClos
             recurrence_type: series.recurrence_type,
             recurrence_interval: series.recurrence_interval,
             recurrence_until: series.recurrence_until,
+            recurrence_has_end: !!series.recurrence_until,
           }));
           setMultiBrands(series.brands.map((b: any) => ({ ...b, checklist_id: b.checklists[0]?.checklist_id || '' })));
           return;
@@ -1575,7 +1579,7 @@ function RouteFormDialog({ open, route, scope = 'single', series, saving, onClos
         setForm({
           visit_date: format(new Date(), 'yyyy-MM-dd'), priority: 'normal', visit_type: 'regular',
           estimated_duration_min: 60, recurrence_type: 'none', recurrence_interval: 1,
-          recurrence_weekdays: [], recurrence_until: '',
+          recurrence_weekdays: [], recurrence_until: '', recurrence_has_end: false,
         });
         setMultiBrands([]);
         setConfiguringBrandId(null);
@@ -1642,6 +1646,13 @@ function RouteFormDialog({ open, route, scope = 'single', series, saving, onClos
   });
 
   const handleSave = () => {
+    const repeats = showRecurrence && form.recurrence_type && form.recurrence_type !== 'none';
+    if (repeats && form.recurrence_has_end && !form.recurrence_until) {
+      toast.error('Informe a data final ou escolha "Nunca"');
+      return;
+    }
+    const { recurrence_has_end, ...fields } = form;
+    if (repeats && !recurrence_has_end) fields.recurrence_until = '';
     const brandsPayload = multiBrands.map(mb => {
       const checklists = (mb.checklists && mb.checklists.length > 0)
         ? mb.checklists.filter(c => c.checklist_id).map(c => ({ checklist_id: c.checklist_id, weekdays: c.weekdays || [] }))
@@ -1665,7 +1676,7 @@ function RouteFormDialog({ open, route, scope = 'single', series, saving, onClos
       for (const promoter_id of promoterIds) {
         for (const pdv_id of pdvIds) {
           const p: any = {
-            ...form,
+            ...fields,
             promoter_id,
             pdv_id,
             brands: brandsPayload,
@@ -1699,7 +1710,7 @@ function RouteFormDialog({ open, route, scope = 'single', series, saving, onClos
       toast.error('Selecione ao menos um dia da semana');
       return;
     }
-    const payload: any = { ...form, scheduled_time: form.scheduled_time || null, brands: brandsPayload };
+    const payload: any = { ...fields, scheduled_time: form.scheduled_time || null, brands: brandsPayload };
     if (brandsPayload.length > 0) {
       payload.brand_id = brandsPayload[0].brand_id;
       payload.checklist_id = brandsPayload[0].checklist_id || null;
@@ -1878,10 +1889,25 @@ function RouteFormDialog({ open, route, scope = 'single', series, saving, onClos
                       <Input type="number" min={1} value={form.recurrence_interval || 1} onChange={e => setForm({ ...form, recurrence_interval: parseInt(e.target.value) || 1 })} />
                     </div>
                     <div>
-                      <Label className="text-xs">Até (data fim)</Label>
-                      <Input type="date" value={form.recurrence_until || ''} onChange={e => setForm({ ...form, recurrence_until: e.target.value })} />
+                      <Label className="text-xs">Termina</Label>
+                      <Select value={form.recurrence_has_end ? 'date' : 'never'} onValueChange={v => setForm({ ...form, recurrence_has_end: v === 'date' })}>
+                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="never">Nunca (até eu cancelar)</SelectItem>
+                          <SelectItem value="date">Em uma data</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      {form.recurrence_has_end && (
+                        <Input type="date" className="mt-2" aria-label="Data final" min={form.visit_date || undefined} value={form.recurrence_until || ''}
+                          onChange={e => setForm({ ...form, recurrence_until: e.target.value })} />
+                      )}
                     </div>
                   </div>
+                  {!form.recurrence_has_end && (
+                    <p className="text-[10px] text-muted-foreground">
+                      As rotas ficam sempre criadas para os próximos 3 meses e o sistema cria as seguintes sozinho. Para encerrar, exclua uma rota escolhendo "Esta e todas futuras".
+                    </p>
+                  )}
                   {form.recurrence_type === 'weekly' && (
                     <div className="space-y-1.5">
                       <Label className="text-xs">Dias da semana da rota</Label>
