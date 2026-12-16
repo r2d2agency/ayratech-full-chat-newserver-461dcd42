@@ -34,6 +34,7 @@ interface User {
   organization_footer?: string | null;
   has_connections?: boolean;
   is_rh_user?: boolean;
+  is_superadmin?: boolean;
 
   page_permissions?: PagePermissions;
 }

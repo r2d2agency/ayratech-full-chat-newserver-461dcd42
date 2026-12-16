@@ -12,9 +12,12 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 
-// O mesmo ponto gravado várias vezes. O RH confere, retira e pode desfazer.
+// O mesmo ponto gravado várias vezes. Só o superadmin vê: escolhe a empresa,
+// confere, retira e pode desfazer.
 
 interface Punch { id: string; punch_type: string; punched_at: string; manual?: boolean }
 interface DuplicateDay {
@@ -43,18 +46,27 @@ const keyOf = (d: DuplicateDay) => `${d.employee_id}:${d.date}`;
 export function PunchDuplicatesPanel() {
   const { toast } = useToast();
   const qc = useQueryClient();
+  const { user } = useAuth();
+  const [chosenOrg, setChosenOrg] = useState("");
+  const orgId = chosenOrg || user?.organization_id || "";
+  const { data: organizations = [] } = useQuery({
+    queryKey: ["admin-organizations-names"],
+    queryFn: () => api<{ id: string; name: string }[]>("/api/admin/organizations"),
+    select: (list) => [...list].sort((a, b) => a.name.localeCompare(b.name, "pt-BR")),
+  });
   const [start, setStart] = useState(() => day(6));
   const [end, setEnd] = useState(() => day());
   const [search, setSearch] = useState("");
   const [skippedDays, setSkippedDays] = useState<Set<string>>(new Set());
   const [reviewed, setReviewed] = useState<Set<string>>(new Set());
   const [confirming, setConfirming] = useState(false);
+  const orgName = organizations.find((o) => o.id === orgId)?.name;
   const validPeriod = !!start && !!end && start <= end;
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ["rh-punch-duplicates", start, end],
-    queryFn: () => api<Duplicates>(`/api/rh/ponto/duplicados?start=${start}&end=${end}`),
-    enabled: validPeriod,
+    queryKey: ["rh-punch-duplicates", orgId, start, end],
+    queryFn: () => api<Duplicates>(`/api/rh/ponto/duplicados?start=${start}&end=${end}&org_id=${orgId}`),
+    enabled: validPeriod && !!orgId,
   });
   useEffect(() => { setSkippedDays(new Set()); setReviewed(new Set()); }, [data]);
 
@@ -83,7 +95,7 @@ export function PunchDuplicatesPanel() {
   const failed = (err: any) => toast({ title: "Não foi possível concluir", description: err?.message, variant: "destructive" });
 
   const remove = useMutation({
-    mutationFn: () => api<{ removed: number; skipped: number; employees: number }>("/api/rh/ponto/duplicados/remover", { method: "POST", body: { start, end, ids: chosen } }),
+    mutationFn: () => api<{ removed: number; skipped: number; employees: number }>("/api/rh/ponto/duplicados/remover", { method: "POST", body: { org_id: orgId, start, end, ids: chosen } }),
     onSuccess: (r) => {
       toast({
         title: `${r.removed} ponto(s) repetido(s) retirado(s)`,
@@ -94,7 +106,7 @@ export function PunchDuplicatesPanel() {
     onError: failed,
   });
   const undo = useMutation({
-    mutationFn: (batchId: string) => api<{ restored: number }>("/api/rh/ponto/duplicados/desfazer", { method: "POST", body: { batch_id: batchId } }),
+    mutationFn: (batchId: string) => api<{ restored: number }>("/api/rh/ponto/duplicados/desfazer", { method: "POST", body: { org_id: orgId, batch_id: batchId } }),
     onSuccess: (r) => { toast({ title: `${r.restored} ponto(s) devolvido(s)` }); void qc.invalidateQueries(); },
     onError: failed,
   });
@@ -109,6 +121,13 @@ export function PunchDuplicatesPanel() {
           </p>
         </CardHeader>
         <CardContent className="flex flex-wrap items-end gap-3">
+          <div className="min-w-[220px]">
+            <Label htmlFor="dup-org">Empresa</Label>
+            <Select value={orgId} onValueChange={setChosenOrg}>
+              <SelectTrigger id="dup-org"><SelectValue placeholder="Escolha a empresa" /></SelectTrigger>
+              <SelectContent>{organizations.map((o) => <SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
           <div><Label htmlFor="dup-start">De</Label><Input id="dup-start" type="date" value={start} onChange={(e) => setStart(e.target.value)} className="w-[160px]" /></div>
           <div><Label htmlFor="dup-end">Até</Label><Input id="dup-end" type="date" value={end} onChange={(e) => setEnd(e.target.value)} className="w-[160px]" /></div>
           <div className="min-w-[200px] flex-1"><Label htmlFor="dup-search">Colaborador</Label><Input id="dup-search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar por nome..." /></div>
@@ -190,7 +209,7 @@ export function PunchDuplicatesPanel() {
           <AlertDialogHeader>
             <AlertDialogTitle>Retirar {chosen.length} ponto(s) repetido(s)?</AlertDialogTitle>
             <AlertDialogDescription>
-              São de {people} colaborador(es). Eles saem do cartão de ponto, a retirada fica no Log e dá para desfazer nesta tela.
+              São de {people} colaborador(es){orgName ? ` da empresa ${orgName}` : ""}. Eles saem do cartão de ponto, a retirada fica no Log e dá para desfazer nesta tela.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -2204,8 +2204,8 @@ router.get('/ponto/log', async (req, res) => {
 });
 
 // ===== PONTOS REPETIDOS =====
-// O mesmo ponto gravado várias vezes (reenvios com o servidor lento). O RH vê a
-// lista, confirma a retirada e pode desfazer.
+// O mesmo ponto gravado várias vezes (reenvios com o servidor lento). Só o
+// superadmin vê a lista, confirma a retirada e pode desfazer, na empresa que escolher.
 const MAX_DUPLICATE_DAYS = 62;
 function duplicatePeriodError(start, end) {
   if (!isValidCivilDate(start) || !isValidCivilDate(end) || start > end) return 'Informe um período válido';
@@ -2213,13 +2213,27 @@ function duplicatePeriodError(start, end) {
   return null;
 }
 
+router.use('/ponto/duplicados', async (req, res, next) => {
+  try {
+    const su = await query('SELECT is_superadmin FROM users WHERE id = $1', [req.userId]);
+    if (su.rows[0]?.is_superadmin !== true) return res.status(403).json({ error: 'Acesso restrito ao superadmin' });
+    const chosen = req.query.org_id || req.body?.org_id;
+    if (chosen && !/^[0-9a-f-]{36}$/i.test(String(chosen))) return res.status(400).json({ error: 'Empresa inválida' });
+    req.duplicatesOrgId = chosen || await getUserOrgId(req.userId);
+    if (!req.duplicatesOrgId) return res.status(400).json({ error: 'Escolha a empresa' });
+    next();
+  } catch (err) {
+    logError('rh.ponto.duplicados.acesso', err);
+    res.status(500).json({ error: 'Erro ao verificar o acesso' });
+  }
+});
+
 router.get('/ponto/duplicados', async (req, res) => {
   const { start, end } = req.query;
   const invalid = duplicatePeriodError(start, end);
   if (invalid) return res.status(400).json({ error: invalid });
   try {
-    const orgId = await getUserOrgId(req.userId);
-    if (!orgId) return res.status(400).json({ error: 'Organização não encontrada' });
+    const orgId = req.duplicatesOrgId;
     await ensureCartaoSchema();
     await ensurePunchAdjustmentCols();
     res.json(await listDuplicates(orgId, start, end));
@@ -2235,8 +2249,7 @@ router.post('/ponto/duplicados/remover', async (req, res) => {
   if (invalid) return res.status(400).json({ error: invalid });
   if (!Array.isArray(ids) || !ids.length) return res.status(400).json({ error: 'Selecione os pontos repetidos' });
   try {
-    const orgId = await getUserOrgId(req.userId);
-    if (!orgId) return res.status(400).json({ error: 'Organização não encontrada' });
+    const orgId = req.duplicatesOrgId;
     await ensureCartaoSchema();
     await ensurePunchAdjustmentCols();
     const result = await removeDuplicates({ orgId, start, end, ids, userId: req.userId });
@@ -2252,8 +2265,7 @@ router.post('/ponto/duplicados/desfazer', async (req, res) => {
   const batchId = String(req.body?.batch_id || '');
   if (!/^[0-9a-f-]{36}$/i.test(batchId)) return res.status(400).json({ error: 'Limpeza não identificada' });
   try {
-    const orgId = await getUserOrgId(req.userId);
-    if (!orgId) return res.status(400).json({ error: 'Organização não encontrada' });
+    const orgId = req.duplicatesOrgId;
     const result = await restoreBatch({ orgId, batchId, userId: req.userId });
     if (!result.restored) return res.status(404).json({ error: 'Esta limpeza já foi desfeita' });
     res.json(result);

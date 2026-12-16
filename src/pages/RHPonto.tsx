@@ -17,6 +17,7 @@ import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/contexts/AuthContext";
 import {
   Plus, Clock, Smartphone, MapPin, CheckCircle2, AlertTriangle, Wifi, WifiOff,
   Download, FileSpreadsheet, CalendarDays, CalendarRange, Calendar, Filter,
@@ -184,6 +185,8 @@ function getPunchTimestamp(punch: any) {
 }
 
 export default function RHPonto() {
+  const { user } = useAuth();
+  const isSuperadmin = user?.is_superadmin === true;
   const overtimePendingCount = useOvertimePendingCount();
   const [employeeFilter, setEmployeeFilter] = useState("");
   const [periodPreset, setPeriodPreset] = useState<PeriodPreset>('mes');
@@ -846,12 +849,14 @@ export default function RHPonto() {
               <Calendar className="h-4 w-4" /> Pontos fechados ({closedEmployees.length})
             </TabsTrigger>
             <TabsTrigger value="log" className="gap-2"><History className="h-4 w-4" /> Log</TabsTrigger>
-            <TabsTrigger value="duplicates" className="gap-2"><Copy className="h-4 w-4" /> Repetidos</TabsTrigger>
+            {isSuperadmin && <TabsTrigger value="duplicates" className="gap-2"><Copy className="h-4 w-4" /> Repetidos</TabsTrigger>}
           </TabsList>
 
-          <TabsContent value="duplicates">
-            <PunchDuplicatesPanel />
-          </TabsContent>
+          {isSuperadmin && (
+            <TabsContent value="duplicates">
+              <PunchDuplicatesPanel />
+            </TabsContent>
+          )}
 
           <TabsContent value="log">
             <PontoLogPanel employees={employees as Array<{ id: string; full_name: string }>} />
