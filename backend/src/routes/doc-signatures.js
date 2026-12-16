@@ -9,6 +9,7 @@ import { query } from '../db.js';
 import { authenticate } from '../middleware/auth.js';
 import { createTaskCardInGlobalBoard } from '../lib/task-card-helper.js';
 import { logInfo, logError } from '../logger.js';
+import { once } from '../lib/once.js';
 
 const router = Router();
 
@@ -96,169 +97,166 @@ async function auditLog(documentId, action, { name, email, ip, userAgent, geoloc
 }
 
 // Ensure tables exist
-async function ensureTables() {
-  try {
-    await query(`ALTER TABLE plans ADD COLUMN IF NOT EXISTS has_doc_signatures BOOLEAN DEFAULT false`);
-    
-    await query(`CREATE TABLE IF NOT EXISTS doc_signature_documents (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      organization_id UUID REFERENCES organizations(id) ON DELETE CASCADE,
-      title VARCHAR(500) NOT NULL,
-      description TEXT,
-      file_url TEXT NOT NULL,
-      signed_file_url TEXT,
-      status VARCHAR(20) DEFAULT 'draft',
-      created_by UUID REFERENCES users(id) ON DELETE SET NULL,
-      hash_sha256 VARCHAR(64),
-      created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-      updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-    )`);
+const ensureTables = once(runEnsureTables, { onError: (e) => console.error('[doc-signatures] Table init error:', e.message) });
+async function runEnsureTables() {
+  await query(`ALTER TABLE plans ADD COLUMN IF NOT EXISTS has_doc_signatures BOOLEAN DEFAULT false`);
+  
+  await query(`CREATE TABLE IF NOT EXISTS doc_signature_documents (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id UUID REFERENCES organizations(id) ON DELETE CASCADE,
+    title VARCHAR(500) NOT NULL,
+    description TEXT,
+    file_url TEXT NOT NULL,
+    signed_file_url TEXT,
+    status VARCHAR(20) DEFAULT 'draft',
+    created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    hash_sha256 VARCHAR(64),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+  )`);
 
-    await query(`CREATE TABLE IF NOT EXISTS doc_signature_signers (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      document_id UUID REFERENCES doc_signature_documents(id) ON DELETE CASCADE NOT NULL,
-      name VARCHAR(255) NOT NULL,
-      email VARCHAR(255) NOT NULL,
-      cpf VARCHAR(14) NOT NULL,
-      role VARCHAR(20) DEFAULT 'signer',
-      sign_order INTEGER DEFAULT 1,
-      status VARCHAR(20) DEFAULT 'pending',
-      signature_url TEXT,
-      signed_at TIMESTAMP WITH TIME ZONE,
-      sign_token VARCHAR(128) UNIQUE NOT NULL,
-      ip_address VARCHAR(45),
-      user_agent TEXT,
-      geolocation TEXT,
-      created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-    )`);
+  await query(`CREATE TABLE IF NOT EXISTS doc_signature_signers (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    document_id UUID REFERENCES doc_signature_documents(id) ON DELETE CASCADE NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    email VARCHAR(255) NOT NULL,
+    cpf VARCHAR(14) NOT NULL,
+    role VARCHAR(20) DEFAULT 'signer',
+    sign_order INTEGER DEFAULT 1,
+    status VARCHAR(20) DEFAULT 'pending',
+    signature_url TEXT,
+    signed_at TIMESTAMP WITH TIME ZONE,
+    sign_token VARCHAR(128) UNIQUE NOT NULL,
+    ip_address VARCHAR(45),
+    user_agent TEXT,
+    geolocation TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+  )`);
 
-    await query(`CREATE TABLE IF NOT EXISTS doc_signature_positions (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      document_id UUID REFERENCES doc_signature_documents(id) ON DELETE CASCADE NOT NULL,
-      signer_id UUID REFERENCES doc_signature_signers(id) ON DELETE CASCADE NOT NULL,
-      page INTEGER NOT NULL DEFAULT 1,
-      x DECIMAL(10, 4) NOT NULL,
-      y DECIMAL(10, 4) NOT NULL,
-      width DECIMAL(10, 4) NOT NULL DEFAULT 200,
-      height DECIMAL(10, 4) NOT NULL DEFAULT 80
-    )`);
+  await query(`CREATE TABLE IF NOT EXISTS doc_signature_positions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    document_id UUID REFERENCES doc_signature_documents(id) ON DELETE CASCADE NOT NULL,
+    signer_id UUID REFERENCES doc_signature_signers(id) ON DELETE CASCADE NOT NULL,
+    page INTEGER NOT NULL DEFAULT 1,
+    x DECIMAL(10, 4) NOT NULL,
+    y DECIMAL(10, 4) NOT NULL,
+    width DECIMAL(10, 4) NOT NULL DEFAULT 200,
+    height DECIMAL(10, 4) NOT NULL DEFAULT 80
+  )`);
 
-    await query(`CREATE TABLE IF NOT EXISTS doc_signature_audit (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      document_id UUID REFERENCES doc_signature_documents(id) ON DELETE CASCADE NOT NULL,
-      action VARCHAR(100) NOT NULL,
-      actor_name VARCHAR(255),
-      actor_email VARCHAR(255),
-      ip_address VARCHAR(45),
-      user_agent TEXT,
-      geolocation TEXT,
-      details JSONB DEFAULT '{}',
-      created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-    )`);
+  await query(`CREATE TABLE IF NOT EXISTS doc_signature_audit (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    document_id UUID REFERENCES doc_signature_documents(id) ON DELETE CASCADE NOT NULL,
+    action VARCHAR(100) NOT NULL,
+    actor_name VARCHAR(255),
+    actor_email VARCHAR(255),
+    ip_address VARCHAR(45),
+    user_agent TEXT,
+    geolocation TEXT,
+    details JSONB DEFAULT '{}',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+  )`);
 
-    await query(`CREATE INDEX IF NOT EXISTS idx_doc_sig_docs_org ON doc_signature_documents(organization_id)`);
-    await query(`CREATE INDEX IF NOT EXISTS idx_doc_sig_docs_status ON doc_signature_documents(status)`);
-    await query(`CREATE INDEX IF NOT EXISTS idx_doc_sig_signers_doc ON doc_signature_signers(document_id)`);
-    await query(`CREATE INDEX IF NOT EXISTS idx_doc_sig_signers_token ON doc_signature_signers(sign_token)`);
-    await query(`CREATE INDEX IF NOT EXISTS idx_doc_sig_audit_doc ON doc_signature_audit(document_id)`);
-    await query(`CREATE INDEX IF NOT EXISTS idx_doc_sig_positions_doc ON doc_signature_positions(document_id)`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_doc_sig_docs_org ON doc_signature_documents(organization_id)`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_doc_sig_docs_status ON doc_signature_documents(status)`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_doc_sig_signers_doc ON doc_signature_signers(document_id)`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_doc_sig_signers_token ON doc_signature_signers(sign_token)`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_doc_sig_audit_doc ON doc_signature_audit(document_id)`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_doc_sig_positions_doc ON doc_signature_positions(document_id)`);
 
-    // Harden legacy databases by ensuring all columns required by the current routes exist
-    await query(`ALTER TABLE doc_signature_documents ADD COLUMN IF NOT EXISTS description TEXT`);
-    await query(`ALTER TABLE doc_signature_documents ADD COLUMN IF NOT EXISTS signed_file_url TEXT`);
-    await query(`ALTER TABLE doc_signature_documents ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'draft'`);
-    await query(`ALTER TABLE doc_signature_documents ADD COLUMN IF NOT EXISTS created_by UUID REFERENCES users(id) ON DELETE SET NULL`);
-    await query(`ALTER TABLE doc_signature_documents ADD COLUMN IF NOT EXISTS hash_sha256 VARCHAR(64)`);
-    await query(`ALTER TABLE doc_signature_documents ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()`);
-    await query(`ALTER TABLE doc_signature_documents ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()`);
-    await query(`ALTER TABLE doc_signature_documents ADD COLUMN IF NOT EXISTS deal_id UUID`);
-    await query(`ALTER TABLE doc_signature_documents ADD COLUMN IF NOT EXISTS require_cnh_validation BOOLEAN DEFAULT false`);
-    await query(`ALTER TABLE doc_signature_documents ADD COLUMN IF NOT EXISTS agency_id UUID`);
+  // Harden legacy databases by ensuring all columns required by the current routes exist
+  await query(`ALTER TABLE doc_signature_documents ADD COLUMN IF NOT EXISTS description TEXT`);
+  await query(`ALTER TABLE doc_signature_documents ADD COLUMN IF NOT EXISTS signed_file_url TEXT`);
+  await query(`ALTER TABLE doc_signature_documents ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'draft'`);
+  await query(`ALTER TABLE doc_signature_documents ADD COLUMN IF NOT EXISTS created_by UUID REFERENCES users(id) ON DELETE SET NULL`);
+  await query(`ALTER TABLE doc_signature_documents ADD COLUMN IF NOT EXISTS hash_sha256 VARCHAR(64)`);
+  await query(`ALTER TABLE doc_signature_documents ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()`);
+  await query(`ALTER TABLE doc_signature_documents ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()`);
+  await query(`ALTER TABLE doc_signature_documents ADD COLUMN IF NOT EXISTS deal_id UUID`);
+  await query(`ALTER TABLE doc_signature_documents ADD COLUMN IF NOT EXISTS require_cnh_validation BOOLEAN DEFAULT false`);
+  await query(`ALTER TABLE doc_signature_documents ADD COLUMN IF NOT EXISTS agency_id UUID`);
 
-    // Contract templates table
-    await query(`CREATE TABLE IF NOT EXISTS contract_templates (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      organization_id UUID REFERENCES organizations(id) ON DELETE CASCADE,
-      name VARCHAR(255) NOT NULL DEFAULT 'Padrão',
-      logo_url TEXT,
-      header_text TEXT DEFAULT 'CONTRATO DE PRESTAÇÃO DE SERVIÇOS',
-      footer_text TEXT DEFAULT 'Este documento poderá ser assinado eletronicamente, com validade jurídica.',
-      body_clauses JSONB DEFAULT '[]',
-      header_bg_color VARCHAR(20) DEFAULT '#121624',
-      header_text_color VARCHAR(20) DEFAULT '#FFFFFF',
-      is_default BOOLEAN DEFAULT false,
-      created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-      updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-    )`);
-    await query(`ALTER TABLE contract_templates ADD COLUMN IF NOT EXISTS logo_url TEXT`);
-    await query(`ALTER TABLE contract_templates ADD COLUMN IF NOT EXISTS header_text TEXT`);
-    await query(`ALTER TABLE contract_templates ADD COLUMN IF NOT EXISTS footer_text TEXT`);
-    await query(`ALTER TABLE contract_templates ADD COLUMN IF NOT EXISTS body_clauses JSONB DEFAULT '[]'`);
-    await query(`ALTER TABLE contract_templates ADD COLUMN IF NOT EXISTS header_bg_color VARCHAR(20) DEFAULT '#121624'`);
-    await query(`ALTER TABLE contract_templates ADD COLUMN IF NOT EXISTS header_text_color VARCHAR(20) DEFAULT '#FFFFFF'`);
-    await query(`ALTER TABLE contract_templates ADD COLUMN IF NOT EXISTS is_default BOOLEAN DEFAULT false`);
+  // Contract templates table
+  await query(`CREATE TABLE IF NOT EXISTS contract_templates (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id UUID REFERENCES organizations(id) ON DELETE CASCADE,
+    name VARCHAR(255) NOT NULL DEFAULT 'Padrão',
+    logo_url TEXT,
+    header_text TEXT DEFAULT 'CONTRATO DE PRESTAÇÃO DE SERVIÇOS',
+    footer_text TEXT DEFAULT 'Este documento poderá ser assinado eletronicamente, com validade jurídica.',
+    body_clauses JSONB DEFAULT '[]',
+    header_bg_color VARCHAR(20) DEFAULT '#121624',
+    header_text_color VARCHAR(20) DEFAULT '#FFFFFF',
+    is_default BOOLEAN DEFAULT false,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+  )`);
+  await query(`ALTER TABLE contract_templates ADD COLUMN IF NOT EXISTS logo_url TEXT`);
+  await query(`ALTER TABLE contract_templates ADD COLUMN IF NOT EXISTS header_text TEXT`);
+  await query(`ALTER TABLE contract_templates ADD COLUMN IF NOT EXISTS footer_text TEXT`);
+  await query(`ALTER TABLE contract_templates ADD COLUMN IF NOT EXISTS body_clauses JSONB DEFAULT '[]'`);
+  await query(`ALTER TABLE contract_templates ADD COLUMN IF NOT EXISTS header_bg_color VARCHAR(20) DEFAULT '#121624'`);
+  await query(`ALTER TABLE contract_templates ADD COLUMN IF NOT EXISTS header_text_color VARCHAR(20) DEFAULT '#FFFFFF'`);
+  await query(`ALTER TABLE contract_templates ADD COLUMN IF NOT EXISTS is_default BOOLEAN DEFAULT false`);
 
-    // Company info for contracts (contratante data saved once)
-    await query(`CREATE TABLE IF NOT EXISTS contract_company_info (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      organization_id UUID REFERENCES organizations(id) ON DELETE CASCADE UNIQUE,
-      company_name VARCHAR(500),
-      cnpj VARCHAR(30),
-      address TEXT,
-      city VARCHAR(255),
-      state VARCHAR(50),
-      zip_code VARCHAR(20),
-      responsible_name VARCHAR(255),
-      responsible_cpf VARCHAR(20),
-      responsible_email VARCHAR(255),
-      responsible_phone VARCHAR(30),
-      created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-      updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-    )`);
+  // Company info for contracts (contratante data saved once)
+  await query(`CREATE TABLE IF NOT EXISTS contract_company_info (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id UUID REFERENCES organizations(id) ON DELETE CASCADE UNIQUE,
+    company_name VARCHAR(500),
+    cnpj VARCHAR(30),
+    address TEXT,
+    city VARCHAR(255),
+    state VARCHAR(50),
+    zip_code VARCHAR(20),
+    responsible_name VARCHAR(255),
+    responsible_cpf VARCHAR(20),
+    responsible_email VARCHAR(255),
+    responsible_phone VARCHAR(30),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+  )`);
 
-    await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS role VARCHAR(20) DEFAULT 'signer'`);
-    await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS sign_order INTEGER DEFAULT 1`);
-    await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'pending'`);
-    await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS signature_url TEXT`);
-    await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS signed_at TIMESTAMP WITH TIME ZONE`);
-    await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS sign_token VARCHAR(128)`);
-    await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS ip_address VARCHAR(45)`);
-    await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS user_agent TEXT`);
-    await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS geolocation TEXT`);
-    await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()`);
-    await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS phone VARCHAR(20)`);
-    await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS cnh_validated BOOLEAN DEFAULT false`);
-    await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS cnh_image_url TEXT`);
+  await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS role VARCHAR(20) DEFAULT 'signer'`);
+  await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS sign_order INTEGER DEFAULT 1`);
+  await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'pending'`);
+  await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS signature_url TEXT`);
+  await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS signed_at TIMESTAMP WITH TIME ZONE`);
+  await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS sign_token VARCHAR(128)`);
+  await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS ip_address VARCHAR(45)`);
+  await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS user_agent TEXT`);
+  await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS geolocation TEXT`);
+  await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()`);
+  await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS phone VARCHAR(20)`);
+  await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS cnh_validated BOOLEAN DEFAULT false`);
+  await query(`ALTER TABLE doc_signature_signers ADD COLUMN IF NOT EXISTS cnh_image_url TEXT`);
 
-    await query(`ALTER TABLE doc_signature_audit ADD COLUMN IF NOT EXISTS actor_name VARCHAR(255)`);
-    await query(`ALTER TABLE doc_signature_audit ADD COLUMN IF NOT EXISTS actor_email VARCHAR(255)`);
-    await query(`ALTER TABLE doc_signature_audit ADD COLUMN IF NOT EXISTS ip_address VARCHAR(45)`);
-    await query(`ALTER TABLE doc_signature_audit ADD COLUMN IF NOT EXISTS user_agent TEXT`);
-    await query(`ALTER TABLE doc_signature_audit ADD COLUMN IF NOT EXISTS geolocation TEXT`);
-    await query(`ALTER TABLE doc_signature_audit ADD COLUMN IF NOT EXISTS details JSONB DEFAULT '{}'`);
-    await query(`ALTER TABLE doc_signature_audit ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()`);
+  await query(`ALTER TABLE doc_signature_audit ADD COLUMN IF NOT EXISTS actor_name VARCHAR(255)`);
+  await query(`ALTER TABLE doc_signature_audit ADD COLUMN IF NOT EXISTS actor_email VARCHAR(255)`);
+  await query(`ALTER TABLE doc_signature_audit ADD COLUMN IF NOT EXISTS ip_address VARCHAR(45)`);
+  await query(`ALTER TABLE doc_signature_audit ADD COLUMN IF NOT EXISTS user_agent TEXT`);
+  await query(`ALTER TABLE doc_signature_audit ADD COLUMN IF NOT EXISTS geolocation TEXT`);
+  await query(`ALTER TABLE doc_signature_audit ADD COLUMN IF NOT EXISTS details JSONB DEFAULT '{}'`);
+  await query(`ALTER TABLE doc_signature_audit ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()`);
 
-    // OTP verification table
-    await query(`CREATE TABLE IF NOT EXISTS doc_signature_otp (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      signer_id UUID REFERENCES doc_signature_signers(id) ON DELETE CASCADE NOT NULL,
-      code VARCHAR(6) NOT NULL,
-      verified BOOLEAN DEFAULT false,
-      attempts INTEGER DEFAULT 0,
-      expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
-      created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-    )`);
+  // OTP verification table
+  await query(`CREATE TABLE IF NOT EXISTS doc_signature_otp (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    signer_id UUID REFERENCES doc_signature_signers(id) ON DELETE CASCADE NOT NULL,
+    code VARCHAR(6) NOT NULL,
+    verified BOOLEAN DEFAULT false,
+    attempts INTEGER DEFAULT 0,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+  )`);
 
-    await query(`ALTER TABLE doc_signature_otp ADD COLUMN IF NOT EXISTS verified BOOLEAN DEFAULT false`);
-    await query(`ALTER TABLE doc_signature_otp ADD COLUMN IF NOT EXISTS attempts INTEGER DEFAULT 0`);
-    await query(`ALTER TABLE doc_signature_otp ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP WITH TIME ZONE`);
+  await query(`ALTER TABLE doc_signature_otp ADD COLUMN IF NOT EXISTS verified BOOLEAN DEFAULT false`);
+  await query(`ALTER TABLE doc_signature_otp ADD COLUMN IF NOT EXISTS attempts INTEGER DEFAULT 0`);
+  await query(`ALTER TABLE doc_signature_otp ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP WITH TIME ZONE`);
 
-    // Add doc_signatures_limit to plans (0 = unlimited)
-    await query(`ALTER TABLE plans ADD COLUMN IF NOT EXISTS doc_signatures_limit INTEGER DEFAULT 0`);
+  // Add doc_signatures_limit to plans (0 = unlimited)
+  await query(`ALTER TABLE plans ADD COLUMN IF NOT EXISTS doc_signatures_limit INTEGER DEFAULT 0`);
 
-  } catch (e) {
-    console.error('[doc-signatures] Table init error:', e.message);
-  }
 }
 
 ensureTables();

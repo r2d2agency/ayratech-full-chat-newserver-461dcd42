@@ -3,6 +3,7 @@ import { query } from '../db.js';
 import { authenticate } from '../middleware/auth.js';
 import * as whatsappProvider from '../lib/whatsapp-provider.js';
 import { startAgentSession, stopAgentSession, getActiveAgentSession, pauseSessionForHumanReply, setHumanTakeover, triggerAgentFirstMessage } from '../lib/ai-agent-processor.js';
+import { once } from '../lib/once.js';
 
 const router = Router();
 
@@ -1980,7 +1981,8 @@ router.delete('/conversations/:id/messages/:messageId', authenticate, async (req
 // ==========================================
 
 // Just-in-Time Schema Management para tags do chat
-async function ensureChatTagsSchema() {
+const ensureChatTagsSchema = once(runEnsureChatTagsSchema);
+async function runEnsureChatTagsSchema() {
   await query(`
     CREATE TABLE IF NOT EXISTS conversation_tags (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

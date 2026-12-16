@@ -5,6 +5,7 @@ import express from 'express';
 import crypto from 'crypto';
 import { query } from '../db.js';
 import { authenticate } from '../middleware/auth.js';
+import { once } from '../lib/once.js';
 
 const router = express.Router();
 router.use(authenticate);
@@ -46,7 +47,8 @@ async function requireSuperadmin(req, res, next) {
   }
 }
 
-async function ensureSettings() {
+const ensureSettings = once(runEnsureSettings);
+async function runEnsureSettings() {
   await query(`CREATE TABLE IF NOT EXISTS system_settings (
     key VARCHAR(100) PRIMARY KEY,
     value TEXT,

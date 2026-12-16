@@ -3,6 +3,7 @@ import { query } from '../db.js';
 import { authenticate } from '../middleware/auth.js';
 import { logInfo, logError } from '../logger.js';
 import { routeExecutorReady, routeExecutor } from '../lib/route-executor.js';
+import { once } from '../lib/once.js';
 
 const router = express.Router();
 router.use(authenticate);
@@ -87,7 +88,8 @@ function withBrandLock(queryParams, orgInfo) {
   return queryParams;
 }
 
-async function ensureTables() {
+const ensureTables = once(runEnsureTables);
+async function runEnsureTables() {
   await query(`CREATE TABLE IF NOT EXISTS merchan_kpi_snapshots (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(), organization_id UUID NOT NULL,
     snapshot_date DATE NOT NULL, total_routes INT DEFAULT 0, completed_routes INT DEFAULT 0,
@@ -119,7 +121,8 @@ async function ensureTables() {
   )`);
 }
 
-async function ensureOrganizationSettingsTable() {
+const ensureOrganizationSettingsTable = once(runEnsureOrganizationSettingsTable);
+async function runEnsureOrganizationSettingsTable() {
   await query(`CREATE TABLE IF NOT EXISTS organization_settings (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     organization_id UUID NOT NULL,

@@ -6,6 +6,7 @@ import { query } from '../db.js';
 import { authenticate } from '../middleware/auth.js';
 import { logInfo, logError } from '../logger.js';
 import { triggerValidation } from './promoter-validations.js';
+import { once } from '../lib/once.js';
 
 const router = express.Router();
 
@@ -3288,7 +3289,8 @@ router.post('/totem/facial-compare', authenticateTotem, async (req, res) => {
 });
 
 // ============ INCIDENTS INFRASTRUCTURE ============
-async function ensureIncidentsInfra() {
+const ensureIncidentsInfra = once(runEnsureIncidentsInfra);
+async function runEnsureIncidentsInfra() {
   const incidentsExists = await tableExists('incidents');
   const contactsExists = await tableExists('pdv_authorized_contacts');
   const auditExists = await tableExists('assistant_audit_log');
@@ -3320,7 +3322,8 @@ async function ensureIncidentsInfra() {
   logInfo('incidents', 'Incidents, scores & AI infrastructure created');
 }
 
-async function ensureAuthorizedContactsInfra() {
+const ensureAuthorizedContactsInfra = once(runEnsureAuthorizedContactsInfra);
+async function runEnsureAuthorizedContactsInfra() {
   const contactsExists = await tableExists('pdv_authorized_contacts');
   if (contactsExists) return;
 

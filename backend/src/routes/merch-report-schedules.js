@@ -7,6 +7,7 @@ import { logInfo, logError } from '../logger.js';
 import { ensureRouteExecutorColumn, routeExecutor } from '../lib/route-executor.js';
 import * as whatsappProvider from '../lib/whatsapp-provider.js';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { once } from '../lib/once.js';
 
 const router = express.Router();
 router.use(authenticate);
@@ -18,7 +19,8 @@ async function getOrgId(userId) {
   return r.rows[0]?.organization_id;
 }
 
-async function ensureTables() {
+const ensureTables = once(runEnsureTables);
+async function runEnsureTables() {
   await query(`CREATE TABLE IF NOT EXISTS merch_report_schedules (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     organization_id UUID NOT NULL,

@@ -2,6 +2,7 @@ import express from 'express';
 import { query, pool } from '../db.js';
 import { authenticate } from '../middleware/auth.js';
 import { logInfo, logError } from '../logger.js';
+import { once } from '../lib/once.js';
 
 const router = express.Router();
 router.use(authenticate);
@@ -744,9 +745,10 @@ router.get('/networks/:id/pdvs', async (req, res) => {
 });
 
 router.post('/networks/:id/pdvs', async (req, res) => {
-  const client = await pool.connect();
+  let client;
   try {
     await ensureMerchandisingInfra();
+    client = await pool.connect();
     const pdvIds = Array.isArray(req.body?.pdv_ids) ? req.body.pdv_ids.filter(Boolean) : [];
     await client.query('BEGIN');
     const network = await client.query('SELECT id FROM merch_redes WHERE id=$1 AND organization_id=$2', [req.params.id, req.orgId]);
@@ -766,11 +768,11 @@ router.post('/networks/:id/pdvs', async (req, res) => {
     await client.query('COMMIT');
     res.json({ ok: true, id: req.params.id, pdv_ids: pdvIds });
   } catch (e) {
-    try { await client.query('ROLLBACK'); } catch (_) {}
+    try { await client?.query('ROLLBACK'); } catch (_) {}
     logError('merch.networks.update_pdvs', e);
     res.status(500).json({ error: e.message });
   } finally {
-    client.release();
+    client?.release();
   }
 });
 
@@ -799,9 +801,10 @@ router.post('/products/bulk-delete', async (req, res) => {
 
 // Bulk import products
 router.post('/products/import', async (req, res) => {
-  const client = await pool.connect();
+  let client;
   try {
     await ensureMerchandisingInfra();
+    client = await pool.connect();
     const orgId = req.orgId;
     const { items, auto_create } = req.body;
 
@@ -969,7 +972,7 @@ router.post('/products/import', async (req, res) => {
     logError('import products', e);
     res.status(500).json({ error: e.message });
   } finally {
-    client.release();
+    client?.release();
   }
 });
 
@@ -1110,8 +1113,9 @@ router.post('/pdv-brands/by-network', async (req, res) => {
 });
 
 router.delete('/pdv-brands/:id', async (req, res) => {
-  const client = await pool.connect();
+  let client;
   try {
+    client = await pool.connect();
     await client.query('BEGIN');
 
     // Lê o vínculo antes de apagar, para saber qual loja/marca limpar nas rotas.
@@ -1157,10 +1161,10 @@ router.delete('/pdv-brands/:id', async (req, res) => {
     });
     res.json({ ok: true, future_routes_removed: del.rowCount || 0 });
   } catch (e) {
-    try { await client.query('ROLLBACK'); } catch {}
+    try { await client?.query('ROLLBACK'); } catch {}
     res.status(500).json({ error: e.message });
   } finally {
-    client.release();
+    client?.release();
   }
 });
 
@@ -1426,7 +1430,8 @@ router.get('/reports/pdv/:pdvId', async (req, res) => {
 
 // ==================== BRAND CONTRACTS ====================
 
-async function ensureContractInfra() {
+const ensureContractInfra = once(runEnsureContractInfra);
+async function runEnsureContractInfra() {
   const stmts = [
     `CREATE TABLE IF NOT EXISTS merch_brand_contracts (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

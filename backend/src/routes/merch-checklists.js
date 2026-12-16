@@ -4,27 +4,25 @@ import { query } from '../db.js';
 import { authenticate } from '../middleware/auth.js';
 import { logError } from '../logger.js';
 import { resyncChecklistOnFutureRoutes } from './merch-routes.js';
+import { once } from '../lib/once.js';
 
 
 const router = express.Router();
 router.use(authenticate);
 
 // Ensure all checklist config columns exist
-async function ensureChecklistTypeColumn() {
-  try {
-    await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS checklist_type VARCHAR(20) DEFAULT 'standard'`);
-    await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS require_stock_count BOOLEAN DEFAULT false`);
-    await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS require_validity_check BOOLEAN DEFAULT false`);
-    await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS require_extra_point BOOLEAN DEFAULT false`);
-    await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS require_category_photos BOOLEAN DEFAULT true`);
-    await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS category_photo_mode VARCHAR(20) DEFAULT 'both'`);
-    await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS min_category_photos_before INT DEFAULT 1`);
-    await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS min_category_photos_after INT DEFAULT 1`);
-    await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS stock_count_frequency VARCHAR(20) DEFAULT 'every_visit'`);
-    await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS validity_check_frequency VARCHAR(20) DEFAULT 'every_visit'`);
-  } catch (e) {
-    logError('merch-checklists.ensureType', e);
-  }
+const ensureChecklistTypeColumn = once(runEnsureChecklistTypeColumn, { onError: (e) => logError('merch-checklists.ensureType', e) });
+async function runEnsureChecklistTypeColumn() {
+  await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS checklist_type VARCHAR(20) DEFAULT 'standard'`);
+  await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS require_stock_count BOOLEAN DEFAULT false`);
+  await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS require_validity_check BOOLEAN DEFAULT false`);
+  await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS require_extra_point BOOLEAN DEFAULT false`);
+  await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS require_category_photos BOOLEAN DEFAULT true`);
+  await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS category_photo_mode VARCHAR(20) DEFAULT 'both'`);
+  await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS min_category_photos_before INT DEFAULT 1`);
+  await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS min_category_photos_after INT DEFAULT 1`);
+  await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS stock_count_frequency VARCHAR(20) DEFAULT 'every_visit'`);
+  await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS validity_check_frequency VARCHAR(20) DEFAULT 'every_visit'`);
 }
 
 // Normalize the full checklist payload

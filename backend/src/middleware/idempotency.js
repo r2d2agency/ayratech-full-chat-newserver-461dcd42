@@ -35,7 +35,13 @@ function scopeFor(req) {
  * Assim, endpoints antigos continuam compatíveis, enquanto a fila offline
  * recebe replay seguro após timeout, reload ou reconexão.
  */
-export async function idempotency(req, res, next) {
+export function idempotency(req, res, next) {
+  // O Express 4 não captura erro de middleware async: sem o catch, uma falha do
+  // banco aqui derrubava o processo.
+  return handleIdempotency(req, res, next).catch(next);
+}
+
+async function handleIdempotency(req, res, next) {
   if (!REPLAYABLE_METHODS.has(req.method)) return next();
 
   const rawKey = req.get('X-Idempotency-Key');

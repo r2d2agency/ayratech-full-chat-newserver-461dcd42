@@ -1,3 +1,4 @@
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 
@@ -37,7 +38,9 @@ function buildQuery(filters: ChangelogFilters) {
   return qs ? `?${qs}` : "";
 }
 
-export function useChangelog(filters: ChangelogFilters = {}) {
+export function useChangelog(typed: ChangelogFilters = {}) {
+  const q = useDebouncedValue(typed.q);
+  const filters = { ...typed, q };
   return useQuery({
     queryKey: ["changelog", filters],
     queryFn: () => api<ChangelogEntry[]>(`/api/rh/changelog${buildQuery(filters)}`),

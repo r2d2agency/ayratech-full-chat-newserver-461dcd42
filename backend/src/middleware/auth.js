@@ -8,6 +8,11 @@ export const authenticate = (req, res, next) => {
     return res.status(401).json({ error: 'Token não fornecido' });
   }
 
+  // Falha de configuração do servidor não é sessão vencida.
+  if (!process.env.JWT_SECRET) {
+    return res.status(503).json({ error: 'Servidor iniciando. Tente novamente em instantes.' });
+  }
+
   const token = authHeader.replace('Bearer ', '');
 
   try {

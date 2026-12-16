@@ -93,10 +93,38 @@ logInfo('db.config_loaded', {
   database: dbConfig.database || 'from-connection-string',
 });
 
-export const pool = new Pool(dbConfig);
+const POOL_MAX = Number(process.env.DB_POOL_MAX) || 20;
+// Sem limite de espera, quando as conexões acabavam toda requisição (inclusive
+// o login) ficava pendurada até alguém reiniciar o serviço. Agora falha em 15 s
+// e se recupera sozinha. O keepAlive descarta conexões que a rede derrubou.
+export const pool = new Pool({
+  ...dbConfig,
+  max: POOL_MAX,
+  connectionTimeoutMillis: 15000,
+  idleTimeoutMillis: 30000,
+  keepAlive: true,
+  keepAliveInitialDelayMillis: 10000,
+});
+
+export function poolStats() {
+  return { max: POOL_MAX, total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount };
+}
+
+// Deixa rastro quando as conexões acabam (só no console: gravar no banco
+// precisaria de mais uma conexão).
+setInterval(() => {
+  if (pool.waitingCount > 0 && pool.idleCount === 0) {
+    console.warn('[db] conexões esgotadas', JSON.stringify(poolStats()));
+  }
+}, 10000).unref();
+
 // Configure session timezone for all queries to Brazil/Sao Paulo
 pool.on('connect', (client) => {
-  client.query("SET timezone = 'America/Sao_Paulo'").catch(err => {
+  // Conexão em uso que cai (banco reiniciado, por exemplo): sem este ouvinte o
+  // evento derrubaria o processo. A consulta em andamento já recebe o erro.
+  client.on('error', (err) => logWarn('db.client_error', { message: err?.message, code: err?.code }));
+  // Transação esquecida aberta segura a conexão e trava linhas: encerra em 2 min.
+  client.query("SET timezone = 'America/Sao_Paulo'; SET idle_in_transaction_session_timeout = '2min'").catch(err => {
     logWarn('db.session_timezone_failed', err);
   });
 });

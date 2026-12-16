@@ -2,6 +2,7 @@ import 'dotenv/config'; // Preload — side-effect import, loads .env BEFORE oth
 
 import express from 'express';
 import cors from 'cors';
+import compression from 'compression';
 import path from 'path';
 import cron from 'node-cron';
 import crypto from 'crypto';
@@ -129,6 +130,12 @@ const corsOptions = {
 app.use(cors(corsOptions));
 
 
+// Listas grandes em JSON ficam várias vezes menores no caminho até a tela.
+// Arquivos enviados (fotos, áudios) já são comprimidos: passam direto.
+app.use(compression({
+  filter: (req, res) => !req.originalUrl.startsWith('/uploads') && compression.filter(req, res),
+}));
+
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
@@ -209,7 +216,7 @@ app.use('/uploads', (req, res, next) => {
 // ===========================
 // Meta Cloud API Webhook (public - no auth)
 // ===========================
-import { query as dbQuery } from './db.js';
+import { query as dbQuery, poolStats } from './db.js';
 
 // GET: Meta webhook verification (hub.verify_token challenge)
 app.get('/api/meta/webhook', async (req, res) => {
@@ -502,6 +509,7 @@ app.get('/health', (req, res) => {
     status: 'ok',
     databaseReady,
     databaseInitError,
+    db: poolStats(),
     timestamp: new Date().toISOString(),
   });
 });
@@ -560,6 +568,16 @@ app.use((req, res) => {
     path: req.originalUrl
   });
 });
+
+// Uma falha sem tratamento (ex.: banco fora por segundos) derrubava a API
+// inteira. Registra e continua atendendo.
+process.on('unhandledRejection', (reason) => {
+  logError('process.unhandled_rejection', reason);
+});
+
+if (!process.env.JWT_SECRET) {
+  console.error('🛑 JWT_SECRET não configurado: ninguém consegue entrar nem usar o sistema.');
+}
 
 // Start the HTTP server immediately, then initialize the database in the background.
 // This prevents deploy-time 502 responses while long non-critical migrations run.

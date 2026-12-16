@@ -1,3 +1,5 @@
+import { useDebouncedValue } from '@/hooks/use-debounced-value';
+import { keepWhileSearching } from '@/lib/keep-search-results';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 
@@ -36,12 +38,15 @@ export interface Brand {
 
 // ===== BRANDS =====
 export function useBrands(filters?: { status?: string; search?: string }) {
+  const search = useDebouncedValue(filters?.search);
   const params = new URLSearchParams();
   if (filters?.status) params.set('status', filters.status);
-  if (filters?.search) params.set('search', filters.search);
+  const filtersKey = params.toString();
+  if (search) params.set('search', search);
   const qs = params.toString();
   return useQuery({
-    queryKey: ['merch-brands', qs],
+    queryKey: ['merch-brands', qs, filtersKey],
+    placeholderData: keepWhileSearching(filtersKey),
     queryFn: () => api<Brand[]>(`/api/merchandising/brands${qs ? `?${qs}` : ''}`),
   });
 }
@@ -158,15 +163,18 @@ export function useDeleteSubcategory() {
 
 // ===== PRODUCTS =====
 export function useProducts(filters?: { brand_id?: string; category_id?: string; subcategory_id?: string; status?: string; search?: string }) {
+  const search = useDebouncedValue(filters?.search);
   const params = new URLSearchParams();
   if (filters?.brand_id) params.set('brand_id', filters.brand_id);
   if (filters?.category_id) params.set('category_id', filters.category_id);
   if (filters?.subcategory_id) params.set('subcategory_id', filters.subcategory_id);
   if (filters?.status) params.set('status', filters.status);
-  if (filters?.search) params.set('search', filters.search);
+  const filtersKey = params.toString();
+  if (search) params.set('search', search);
   const qs = params.toString();
   return useQuery({
-    queryKey: ['merch-products', qs],
+    queryKey: ['merch-products', qs, filtersKey],
+    placeholderData: keepWhileSearching(filtersKey),
     queryFn: () => api<any[]>(`/api/merchandising/products${qs ? `?${qs}` : ''}`),
   });
 }

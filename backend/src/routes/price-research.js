@@ -2,6 +2,7 @@ import express from 'express';
 import { query } from '../db.js';
 import { authenticate } from '../middleware/auth.js';
 import { logInfo, logError } from '../logger.js';
+import { once } from '../lib/once.js';
 
 const router = express.Router();
 
@@ -10,7 +11,8 @@ async function getOrgId(userId) {
   return r.rows[0]?.organization_id;
 }
 
-async function ensureTables() {
+const ensureTables = once(runEnsureTables);
+async function runEnsureTables() {
   // Rules / Templates
   await query(`CREATE TABLE IF NOT EXISTS price_research_rules (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(), organization_id UUID NOT NULL, brand_id UUID NOT NULL,

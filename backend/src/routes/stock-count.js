@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import { query } from '../db.js';
 import { logError, logInfo, logWarn } from '../logger.js';
 import { sendEmailImmediately } from '../email-scheduler.js';
+import { once } from '../lib/once.js';
 
 
 const router = express.Router();
@@ -77,7 +78,8 @@ function normalizeQty(value) {
 }
 
 
-async function ensureTables() {
+const ensureTables = once(runEnsureTables);
+async function runEnsureTables() {
   await query(`CREATE TABLE IF NOT EXISTS stock_count_rules (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     organization_id UUID NOT NULL,

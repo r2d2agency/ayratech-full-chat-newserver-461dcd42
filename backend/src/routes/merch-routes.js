@@ -23,6 +23,7 @@ import {
   PUNCH_ON_CHECKIN_SETTING_KEY, PUNCH_ON_CHECKIN_DEFAULTS, readPunchOnCheckinConfig,
 } from '../lib/punch-on-checkin-config.js';
 import { ensureRouteExecutorColumn, routeExecutorReady, routeExecutor, canWorkRoute, routeIsMine, openTeammateVisits } from '../lib/route-executor.js';
+import { once } from '../lib/once.js';
 
 
 const router = express.Router();
@@ -41,17 +42,25 @@ async function getOrgInfo(userId) {
   return r.rows[0];
 }
 
+const knownSchema = new Set(); // tabelas e colunas já confirmadas neste processo
+
 async function hasColumn(tableName, columnName) {
+  const key = `${tableName}.${columnName}`;
+  if (knownSchema.has(key)) return true;
   const result = await query(
     `SELECT 1 FROM information_schema.columns WHERE table_name=$1 AND column_name=$2 LIMIT 1`,
     [tableName, columnName]
   );
+  if (result.rows.length > 0) knownSchema.add(key);
   return result.rows.length > 0;
 }
 
 async function hasTable(tableName) {
+  if (knownSchema.has(tableName)) return true;
   const result = await query(`SELECT to_regclass($1) AS table_ref`, [`public.${tableName}`]);
-  return Boolean(result.rows[0]?.table_ref);
+  const exists = Boolean(result.rows[0]?.table_ref);
+  if (exists) knownSchema.add(tableName);
+  return exists;
 }
 
 function getDatePart(value) {
@@ -3821,46 +3830,45 @@ ensurePdvVisitTables().catch(() => {});
 ensureExecutionCategoryTables().catch(() => {});
 
 // Ensure multi-brand route tables exist
-async function ensureRouteBrandsTables() {
-  try {
-    await query(`CREATE TABLE IF NOT EXISTS route_brands (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      route_id UUID NOT NULL REFERENCES merch_routes(id) ON DELETE CASCADE,
-      brand_id UUID NOT NULL,
-      checklist_id UUID,
-      status VARCHAR(30) DEFAULT 'pending',
-      progress_pct NUMERIC(5,2) DEFAULT 0,
-      started_at TIMESTAMPTZ,
-      completed_at TIMESTAMPTZ,
-      sort_order INTEGER DEFAULT 0,
-      created_at TIMESTAMPTZ DEFAULT (NOW() AT TIME ZONE 'America/Sao_Paulo' AT TIME ZONE 'UTC'),
-      updated_at TIMESTAMPTZ DEFAULT (NOW() AT TIME ZONE 'America/Sao_Paulo' AT TIME ZONE 'UTC'),
-      UNIQUE(route_id, brand_id)
-    )`);
-    await query(`ALTER TABLE route_product_executions ADD COLUMN IF NOT EXISTS route_brand_id UUID`);
-    await query(`ALTER TABLE route_photos ADD COLUMN IF NOT EXISTS route_brand_id UUID`);
-    await query(`ALTER TABLE merch_routes ALTER COLUMN brand_id DROP NOT NULL`);
-    // O `schema-routes-phase4.sql` cria `merch_routes.brand_id` com FK para
-    // `brands(id)` (tabela do schema antigo), mas o app usa `merch_brands(id)`.
-    // Com essa FK ativa, todo INSERT de rota com uma marca real falha com
-    // 23503 e a rota nunca é criada. Removemos a constraint divergente
-    // (idempotente — não faz nada se ela não existir).
-    await query(
-      `DO $$ DECLARE c RECORD; BEGIN
-         FOR c IN SELECT conname FROM pg_constraint
-                   WHERE conrelid = 'merch_routes'::regclass AND contype = 'f'
-                     AND conkey = ARRAY[(SELECT attnum FROM pg_attribute
-                                        WHERE attrelid = 'merch_routes'::regclass AND attname = 'brand_id')]::smallint[]
-                   LOOP
-             EXECUTE format('ALTER TABLE merch_routes DROP CONSTRAINT %I', c.conname);
-           END LOOP; END $$;`
-    ).catch((e) => { logWarn('ensureRouteBrandsTables.drop_brand_fk.failed', { error: e?.message }); });
-    try { await query(`ALTER TABLE merch_execution_categories ADD COLUMN IF NOT EXISTS route_brand_id UUID`); } catch {}
-    await query(`CREATE INDEX IF NOT EXISTS idx_route_brands_route ON route_brands(route_id)`);
-    await query(`CREATE INDEX IF NOT EXISTS idx_route_brands_brand ON route_brands(brand_id)`);
-    await query(`CREATE INDEX IF NOT EXISTS idx_route_product_exec_route_status ON route_product_executions(route_id, status)`);
-    await query(`CREATE INDEX IF NOT EXISTS idx_route_product_exec_route_brand ON route_product_executions(route_brand_id)`);
-  } catch (e) { logWarn('ensureRouteBrandsTables.failed', { error: e?.message }); }
+const ensureRouteBrandsTables = once(runEnsureRouteBrandsTables, { onError: (e) => logWarn('ensureRouteBrandsTables.failed', { error: e?.message }) });
+async function runEnsureRouteBrandsTables() {
+  await query(`CREATE TABLE IF NOT EXISTS route_brands (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    route_id UUID NOT NULL REFERENCES merch_routes(id) ON DELETE CASCADE,
+    brand_id UUID NOT NULL,
+    checklist_id UUID,
+    status VARCHAR(30) DEFAULT 'pending',
+    progress_pct NUMERIC(5,2) DEFAULT 0,
+    started_at TIMESTAMPTZ,
+    completed_at TIMESTAMPTZ,
+    sort_order INTEGER DEFAULT 0,
+    created_at TIMESTAMPTZ DEFAULT (NOW() AT TIME ZONE 'America/Sao_Paulo' AT TIME ZONE 'UTC'),
+    updated_at TIMESTAMPTZ DEFAULT (NOW() AT TIME ZONE 'America/Sao_Paulo' AT TIME ZONE 'UTC'),
+    UNIQUE(route_id, brand_id)
+  )`);
+  await query(`ALTER TABLE route_product_executions ADD COLUMN IF NOT EXISTS route_brand_id UUID`);
+  await query(`ALTER TABLE route_photos ADD COLUMN IF NOT EXISTS route_brand_id UUID`);
+  await query(`ALTER TABLE merch_routes ALTER COLUMN brand_id DROP NOT NULL`);
+  // O `schema-routes-phase4.sql` cria `merch_routes.brand_id` com FK para
+  // `brands(id)` (tabela do schema antigo), mas o app usa `merch_brands(id)`.
+  // Com essa FK ativa, todo INSERT de rota com uma marca real falha com
+  // 23503 e a rota nunca é criada. Removemos a constraint divergente
+  // (idempotente — não faz nada se ela não existir).
+  await query(
+    `DO $$ DECLARE c RECORD; BEGIN
+       FOR c IN SELECT conname FROM pg_constraint
+                 WHERE conrelid = 'merch_routes'::regclass AND contype = 'f'
+                   AND conkey = ARRAY[(SELECT attnum FROM pg_attribute
+                                      WHERE attrelid = 'merch_routes'::regclass AND attname = 'brand_id')]::smallint[]
+                 LOOP
+           EXECUTE format('ALTER TABLE merch_routes DROP CONSTRAINT %I', c.conname);
+         END LOOP; END $$;`
+  ).catch((e) => { logWarn('ensureRouteBrandsTables.drop_brand_fk.failed', { error: e?.message }); });
+  try { await query(`ALTER TABLE merch_execution_categories ADD COLUMN IF NOT EXISTS route_brand_id UUID`); } catch {}
+  await query(`CREATE INDEX IF NOT EXISTS idx_route_brands_route ON route_brands(route_id)`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_route_brands_brand ON route_brands(brand_id)`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_route_product_exec_route_status ON route_product_executions(route_id, status)`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_route_product_exec_route_brand ON route_product_executions(route_brand_id)`);
 }
 ensureRouteBrandsTables()
   .catch(() => {})
@@ -3898,16 +3906,13 @@ async function hydrateRouteBrandProducts(routeId, routeBrandId, pdvId, brandId) 
   } catch (e) { logError('hydrateRouteBrandProducts', e); return 0; }
 }
 
-async function ensureChecklistPhotoColumns() {
-  try {
-    await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS require_category_photos BOOLEAN DEFAULT true`);
-    await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS category_photo_mode VARCHAR(20) DEFAULT 'both'`);
-    await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS min_category_photos_before INT DEFAULT 1`);
-    await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS min_category_photos_after INT DEFAULT 1`);
-    await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS checklist_type VARCHAR(20) DEFAULT 'standard'`);
-  } catch (e) {
-    logWarn('ensureChecklistPhotoColumns.failed', { error: e?.message });
-  }
+const ensureChecklistPhotoColumns = once(runEnsureChecklistPhotoColumns, { onError: (e) => logWarn('ensureChecklistPhotoColumns.failed', { error: e?.message }) });
+async function runEnsureChecklistPhotoColumns() {
+  await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS require_category_photos BOOLEAN DEFAULT true`);
+  await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS category_photo_mode VARCHAR(20) DEFAULT 'both'`);
+  await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS min_category_photos_before INT DEFAULT 1`);
+  await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS min_category_photos_after INT DEFAULT 1`);
+  await query(`ALTER TABLE brand_checklists ADD COLUMN IF NOT EXISTS checklist_type VARCHAR(20) DEFAULT 'standard'`);
 }
 
 let pdvGeoColumnsReady = null;
@@ -4880,20 +4885,19 @@ router.get('/promotor/routes/:id', promotorAuth, async (req, res) => {
 });
 
 // Ensure not-done justification columns exist
-async function ensureNotDoneColumns() {
-  try {
-    await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS not_done_reason TEXT`);
-    await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS not_done_at TIMESTAMPTZ`);
-    await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS not_done_by UUID`);
-    await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS has_alert BOOLEAN DEFAULT false`);
-    // Loja atendida (com check-in) sem checkout, fechada pelo sistema quando o
-    // promotor justifica no dia seguinte: conta como concluída, marcada em amarelo.
-    await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS auto_closed BOOLEAN DEFAULT false`);
-    await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS auto_closed_at TIMESTAMPTZ`);
-    await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS auto_closed_reason TEXT`);
-    // Só vale para justificativas feitas a partir desta versão: rotas já
-    // fechadas como "não realizada" continuam como estão.
-  } catch (e) { /* ignore */ }
+const ensureNotDoneColumns = once(runEnsureNotDoneColumns, { onError: (e) => logWarn('ensureNotDoneColumns.failed', { error: e?.message }) });
+async function runEnsureNotDoneColumns() {
+  await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS not_done_reason TEXT`);
+  await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS not_done_at TIMESTAMPTZ`);
+  await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS not_done_by UUID`);
+  await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS has_alert BOOLEAN DEFAULT false`);
+  // Loja atendida (com check-in) sem checkout, fechada pelo sistema quando o
+  // promotor justifica no dia seguinte: conta como concluída, marcada em amarelo.
+  await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS auto_closed BOOLEAN DEFAULT false`);
+  await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS auto_closed_at TIMESTAMPTZ`);
+  await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS auto_closed_reason TEXT`);
+  // Só vale para justificativas feitas a partir desta versão: rotas já
+  // fechadas como "não realizada" continuam como estão.
 }
 
 // Rota da véspera teve atendimento? (check-in gravado ou em andamento)

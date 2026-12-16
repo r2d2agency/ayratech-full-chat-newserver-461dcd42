@@ -396,6 +396,15 @@ async function getEmployeeTableColumns() {
   return EMPLOYEE_TABLE_COLS_CACHE;
 }
 
+// A foto do cadastro facial é gravada na própria ficha (a imagem inteira, não um
+// link). Na lista, isso baixava a foto e a biometria de todos os colaboradores a
+// cada abertura da tela. Quem precisa delas usa as rotas de biometria.
+const EMPLOYEE_LIST_HIDDEN_COLS = new Set(['face_photo_url', 'face_descriptor']);
+async function getEmployeeListColumns() {
+  const cols = [...await getEmployeeTableColumns()].filter((c) => !EMPLOYEE_LIST_HIDDEN_COLS.has(c));
+  return cols.length ? cols.map((c) => `e."${c}"`).join(', ') : 'e.*';
+}
+
 function emptyToNull(value) {
 
   if (value === undefined || value === null) return null;
@@ -532,7 +541,8 @@ router.get('/employees', async (req, res) => {
 
     const { status, search, department_id, branch_id } = req.query;
     const brand_id = lockedBrandId || req.query.brand_id;
-    let sql = `SELECT e.*, d.name as department_name, b.name as branch_name,
+    const listColumns = await getEmployeeListColumns();
+    let sql = `SELECT ${listColumns}, d.name as department_name, b.name as branch_name,
                CASE WHEN caa.access_status IN ('liberado','aguardando_login','ativo') THEN true ELSE false END as promotor_access,
                COALESCE(caa.access_status, 'sem_acesso') as app_access_status,
                caa.last_login as app_last_login

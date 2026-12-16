@@ -7,11 +7,13 @@ import { query } from '../db.js';
 import { authenticate } from '../middleware/auth.js';
 import { loadDocValidationConfig } from './ayratech-ai.js';
 import * as whatsappProvider from '../lib/whatsapp-provider.js';
+import { once } from '../lib/once.js';
 
 const router = express.Router();
 
 // === Audit + notifications helpers ===
-async function ensureAuditTables() {
+const ensureAuditTables = once(runEnsureAuditTables);
+async function runEnsureAuditTables() {
   await query(`CREATE TABLE IF NOT EXISTS promoter_validation_audit (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     validation_id UUID NOT NULL,
@@ -145,7 +147,8 @@ router.use(authenticate);
 // Document categories supported
 export const DOC_CATEGORIES = ['cnh', 'contrato_trabalho', 'comprovante_endereco', 'ctps', 'selfie'];
 
-async function ensureTables() {
+const ensureTables = once(runEnsureTables);
+async function runEnsureTables() {
   await query(`CREATE TABLE IF NOT EXISTS promoter_document_validations (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     agency_promoter_id UUID NOT NULL REFERENCES agency_promoters(id) ON DELETE CASCADE,

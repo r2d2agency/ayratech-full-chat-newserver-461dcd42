@@ -7,6 +7,7 @@ import { query } from '../db.js';
 import { authenticate } from '../middleware/auth.js';
 import { logError } from '../logger.js';
 import { triggerValidation } from './promoter-validations.js';
+import { once } from '../lib/once.js';
 
 const router = express.Router();
 
@@ -33,7 +34,8 @@ const authenticateAgency = async (req, res, next) => {
   }
 };
 
-async function ensureTables() {
+const ensureTables = once(runEnsureTables);
+async function runEnsureTables() {
   // Promoter type + freelance fields
   await query(`ALTER TABLE agency_promoters
     ADD COLUMN IF NOT EXISTS promoter_type VARCHAR(20) DEFAULT 'fixo',

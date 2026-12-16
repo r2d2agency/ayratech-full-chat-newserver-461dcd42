@@ -1,4 +1,5 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
+import { keepPreviousData, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
 
@@ -330,9 +331,11 @@ export function useCRMFunnelMutations() {
 }
 
 // Companies
-export function useCRMCompanies(search?: string) {
+export function useCRMCompanies(typed?: string) {
+  const search = useDebouncedValue(typed);
   return useQuery({
     queryKey: ["crm-companies", search],
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const params = search ? `?search=${encodeURIComponent(search)}` : "";
       return api<CRMCompany[]>(`/api/crm/companies${params}`);
@@ -401,7 +404,8 @@ export function useCRMCompanyMutations() {
 }
 
 // Deals
-export function useCRMDealsSearch(search?: string) {
+export function useCRMDealsSearch(typed?: string) {
+  const search = useDebouncedValue(typed);
   return useQuery({
     queryKey: ["crm-deals-search", search],
     queryFn: async () => {

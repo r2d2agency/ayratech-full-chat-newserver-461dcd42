@@ -3,11 +3,13 @@ import express from 'express';
 import { query } from '../db.js';
 import { authenticate } from '../middleware/auth.js';
 import { logError } from '../logger.js';
+import { once } from '../lib/once.js';
 
 const router = express.Router();
 router.use(authenticate);
 
-async function ensureColumns() {
+const ensureColumns = once(runEnsureColumns);
+async function runEnsureColumns() {
   await query(`ALTER TABLE agency_promoters
     ADD COLUMN IF NOT EXISTS promoter_type VARCHAR(20) DEFAULT 'fixo',
     ADD COLUMN IF NOT EXISTS is_available BOOLEAN DEFAULT true,
