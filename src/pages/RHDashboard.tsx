@@ -305,7 +305,7 @@ export default function RHDashboard() {
     }
     try {
       await createCert.mutateAsync(certForm);
-      toast({ title: "Atestado registrado! Ponto justificado automaticamente." });
+      toast({ title: "Atestado registrado!", description: "Falta aprovar: abra o atestado na lista e toque em Aprovar para abonar o ponto." });
       setCertDialog(false);
       setCertForm({ ...CERT_EMPTY });
     } catch { toast({ title: "Erro ao registrar atestado", variant: "destructive" }); }
@@ -976,7 +976,7 @@ export default function RHDashboard() {
             </div>
             <div><Label>Observações</Label><Textarea value={certForm.notes} onChange={e => setCertField("notes", e.target.value)} rows={2} /></div>
             <div className="p-3 bg-blue-50 dark:bg-blue-950/20 rounded-lg text-xs text-blue-700 dark:text-blue-300">
-              <strong>Justificativa automática:</strong> Ao registrar este atestado, os dias de falta ou atraso no período informado serão automaticamente justificados como "Atestado" no controle de ponto.
+              <strong>O ponto só é abonado depois da aprovação:</strong> registre o atestado, abra-o na lista e toque em "Aprovar". Se a pessoa bateu ponto no dia, as horas trabalhadas continuam valendo e o restante da jornada é abonado.
             </div>
           </div>
           <div className="flex justify-end gap-2 mt-4">

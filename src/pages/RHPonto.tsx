@@ -27,7 +27,7 @@ import { PontoLogPanel } from "@/components/rh/PontoLogPanel";
 import { PunchDuplicatesPanel } from "@/components/rh/PunchDuplicatesPanel";
 import { OvertimeRequestsPanel, useOvertimePendingCount } from "@/components/rh/OvertimeRequestsPanel";
 import { format, startOfWeek, endOfWeek, startOfMonth, endOfMonth, subDays, subMonths } from "date-fns";
-import { exportCartaoPontoPdf, exportCartoesPontoLotePdf } from "@/lib/cartao-ponto-pdf";
+import { exportCartaoPontoPdf, exportCartoesPontoLotePdf, medicalLabel } from "@/lib/cartao-ponto-pdf";
 import { api } from "@/lib/api";
 import * as XLSX from "xlsx";
 
@@ -79,11 +79,11 @@ function statusLabel(day: CartaoDay): string {
   if (day.dayType === 'ausencia') return day.absenceType || 'Afastado';
   if (day.dayType === 'folga') return 'Folga';
   if (day.dayType === 'atestado') {
-    const detail = day.medicalCid ? ` (CID ${day.medicalCid})${day.medicalHours ? ` • ${day.medicalHours}` : ''}` : '';
-    return `Abonado por atestado${detail}`;
+    return medicalLabel(day);
   }
   // Batida em dia de férias ou afastamento: o gestor precisa ver os dois
   if (day.absenceType) return `${day.absenceType} (com batida)`;
+  if (day.medicalPending) return 'Atestado aguardando aprovação do RH';
   return '';
 }
 

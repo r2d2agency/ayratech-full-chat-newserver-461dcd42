@@ -350,6 +350,8 @@ export type CartaoDay = {
   medicalCid?: string | null;
   medicalHours?: string | null;
   medicalPartial?: boolean;
+  medicalPending?: boolean;     // há atestado lançado que o RH ainda não aprovou
+  abono?: string | null;        // horas abonadas num dia que também teve batida
   schedule: { entry: string; exit: string; name: string | null };
   expected: string;
   punches: CartaoPunch[];
@@ -583,7 +585,7 @@ export function useCreateMedicalCertificate() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (data: any) => api<any>('/api/rh/medical-certificates', { method: 'POST', body: data }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['rh-medical-certs'] }); qc.invalidateQueries({ queryKey: ['rh-dashboard'] }); qc.invalidateQueries({ queryKey: ['rh-time-records'] }); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['rh-medical-certs'] }); qc.invalidateQueries({ queryKey: ['rh-dashboard'] }); qc.invalidateQueries({ queryKey: ['rh-cartao-ponto'] }); qc.invalidateQueries({ queryKey: ['rh-time-records'] }); },
   });
 }
 

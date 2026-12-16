@@ -25,16 +25,21 @@ function typeMarker(day: CartaoDay) {
   return '';
 }
 
+export function medicalLabel(day: CartaoDay) {
+  return [
+    `Abonado por atestado${day.medicalCid ? ` (CID ${day.medicalCid})` : ''}`,
+    day.medicalHours,
+    day.abono && `${day.abono} abonadas`,
+  ].filter(Boolean).join(' - ');
+}
+
 function statusCell(day: CartaoDay) {
   let s = '';
   if (day.dayType === 'feriado') s = day.holidayName || 'Feriado';
   else if (day.dayType === 'ausencia') s = day.absenceType || 'Afastado';
   else if (day.dayType === 'folga') s = 'Folga';
   else if (day.dayType === 'atestado') {
-    const detail = day.medicalCid
-      ? ` (CID ${day.medicalCid})${day.medicalHours ? ` - ${day.medicalHours}` : ''}`
-      : '';
-    s = `Abonado por atestado${detail}`;
+    s = medicalLabel(day);
   } else if (day.absenceType) s = `${day.absenceType} (com batida)`;
   if (day.closed) s = s ? `${s} (fechado)` : 'Período fechado';
   return s;

@@ -242,6 +242,10 @@ export function accumulate(days) {
       totals.expectedMinutes += day.expectedMinutes || 0;
       if ((day.workedMinutes || 0) > 0) totals.daysWorked += 1;
       else totals.daysAbsent += 1;
+    } else if (day.dayType === 'atestado') {
+      // Só o que foi cumprido no dia (ver lib/medical-day.js). Sem isto as horas
+      // do atestado entravam no banco como saldo positivo.
+      totals.expectedMinutes += day.expectedMinutes || 0;
     }
   }
   totals.balanceMinutes = totals.creditMinutes - totals.debitMinutes;

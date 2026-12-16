@@ -19,6 +19,7 @@ import {
 } from '../lib/time-calc.js';
 import { resolveDaySchedule } from '../lib/work-schedule.js';
 import { vacationStatusFor } from '../lib/vacation-status.js';
+import { medicalDay } from '../lib/medical-day.js';
 import { listAppDevices } from '../lib/app-devices.js';
 import { listDuplicates, removeDuplicates, restoreBatch } from '../lib/punch-duplicates.js';
 
@@ -1440,90 +1441,51 @@ function buildCartaoDay(row, { employee, organizationSchedule, tolerance, closur
     isHoliday: Boolean(row.holiday_name),
     isWorkday: sched.isWorkday,
   });
-  function parseMedicalHours(v) {
-    if (!v) return 0;
-    const s = String(v).trim();
-    if (s.includes('-')) {
-      const [a, b] = s.split('-').map((x) => x.trim());
-      const toMin = (t) => { const [h, m] = t.split(':').map(Number); return (h || 0) * 60 + (m || 0); };
-      const d = toMin(b) - toMin(a);
-      return d > 0 ? d : 0;
-    }
-    const n = Number(s.replace(',', '.'));
-    if (!isNaN(n) && n > 0) return Math.round(n * 60);
-    return 0;
-  }
-  if (row.medical_cid) {
-    const partial = Boolean(row.medical_partial);
-    const justifiedMinutes = partial ? parseMedicalHours(row.medical_hours) : 0;
-    // Full-day atestado: no punches expected, no debit.
-    if (!partial || !justifiedMinutes) {
-      if (!punches.length) {
-        return {
-          date,
-          isoDow,
-          dayType: 'atestado',
-          absenceType: 'atestado',
-          medicalCid: row.medical_cid,
-          medicalHours: row.medical_hours || null,
-          medicalPartial: false,
-          punches: [],
-          workedMinutes: 0,
-          creditMinutes: 0,
-          debitMinutes: 0,
-          worked: '--',
-          credit: '--',
-          debit: '--',
-          expected: formatHHMM(subtractBreak(exit > entry ? exit - entry : 0, sched.breakMinutes)),
-          expectedMinutes: 0,
-          schedule: { entry: formatHHMM(entry), exit: formatHHMM(exit), name: row.schedule_name || null, source: sched.source },
-          closed: dayClosed,
-        };
-      }
-    }
-    // Partial-day atestado with punches: credit the justified absence hours so
-    // they are not debited against the day's expectation. Expected time is
-    // reduced by the justified minutes so the balance stays neutral.
-    if (partial && justifiedMinutes) {
-      const breakMin = sched.breakMinutes;
-      const expMin = exit > entry ? subtractBreak(exit - entry, breakMin) : 0;
-      const bal = dayBalance({
-        punches,
-        schedule: { entryMinutes: entry, exitMinutes: exit, expectedMinutes: expMin, breakMinutes: breakMin },
-        dayType,
-        tolerance,
-      });
-      const workedCompat = bal.workedMinutes + justifiedMinutes;
-      const delta = workedCompat - expMin;
-      const creditMinutes = delta > 0 ? delta : 0;
-      return {
-        date,
-        isoDow,
-        dayType: 'atestado',
-        absenceType: 'atestado',
-        medicalCid: row.medical_cid,
-        medicalHours: row.medical_hours || null,
-        medicalPartial: true,
-        punches: punches.map((p) => ({
-          id: p.id,
-          punch_type: p.punch_type,
-          punched_at: p.punched_at,
-          time: instantToSaoPauloClock(p.punched_at),
-          source: p.source || 'app',
-          adjustment_reason: p.adjustment_reason || null,
-        })),
-        workedMinutes: workedCompat,
-        creditMinutes,
-        debitMinutes: 0,
-        worked: formatHHMM(workedCompat),
-        credit: creditMinutes ? formatHHMM(creditMinutes) : '--',
-        debit: '--',
-        expected: expMin ? formatHHMM(expMin) : '--',
-        expectedMinutes: 0,
-        schedule: { entry: formatHHMM(entry), exit: formatHHMM(exit), name: row.schedule_name || null, source: sched.source },
-        closed: dayClosed,
-      };
-    }
+  // O CID é opcional no atestado: quem manda é existir um validado no dia.
+  if (row.medical_validated) {
+    const expMin = exit > entry ? subtractBreak(exit - entry, sched.breakMinutes) : 0;
+    const bal = dayBalance({
+      punches,
+      schedule: { entryMinutes: entry, exitMinutes: exit, expectedMinutes: expMin, breakMinutes: sched.breakMinutes },
+      dayType,
+      tolerance,
+    });
+    const med = medicalDay({
+      workedMinutes: punches.length ? bal.workedMinutes : 0,
+      scheduledMinutes: expMin,
+      isWorkday: dayType === 'util',
+      isPartial: Boolean(row.medical_partial),
+      hours: row.medical_hours,
+    });
+    return {
+      date,
+      isoDow,
+      dayType: 'atestado',
+      absenceType: 'atestado',
+      medicalCid: row.medical_cid || null,
+      medicalHours: row.medical_hours || null,
+      medicalPartial: med.partial,
+      // Só interessa quando houve batida: sem ela o dia inteiro está abonado.
+      abono: punches.length && med.abonoMinutes ? formatHHMM(med.abonoMinutes) : null,
+      punches: punches.map((p) => ({
+        id: p.id,
+        punch_type: p.punch_type,
+        punched_at: p.punched_at,
+        time: instantToSaoPauloClock(p.punched_at),
+        source: p.source || 'app',
+        adjustment_reason: p.adjustment_reason || null,
+      })),
+      workedMinutes: med.workedMinutes,
+      creditMinutes: med.creditMinutes,
+      debitMinutes: med.debitMinutes,
+      worked: punches.length || med.workedMinutes ? formatHHMM(med.workedMinutes) : '--',
+      credit: med.creditMinutes ? formatHHMM(med.creditMinutes) : '--',
+      debit: '--',
+      expected: expMin ? formatHHMM(expMin) : '--',
+      expectedMinutes: med.expectedMinutes,
+      schedule: { entry: formatHHMM(entry), exit: formatHHMM(exit), name: row.schedule_name || null, source: sched.source },
+      closed: dayClosed,
+    };
   }
   if (row.absence_type) {
     // An approved absence overrides the type but keeps the punches visible, so
@@ -1571,6 +1533,7 @@ function buildCartaoDay(row, { employee, organizationSchedule, tolerance, closur
     dayType,
     holidayName: row.holiday_name || null,
     absenceType: row.absence_type || null,
+    medicalPending: Boolean(row.medical_pending),
     schedule: { entry: formatHHMM(entry), exit: formatHHMM(exit), name: row.schedule_name || null, source: sched.source },
     expected: expectedMinutes ? formatHHMM(expectedMinutes) : '--',
     expectedMinutes,
@@ -1798,12 +1761,13 @@ async function queryCartaoDays({ employeeId, orgId, start, end, capabilities }) 
 
   const medicalSql = `
        LEFT JOIN LATERAL (
-         SELECT mc.cid_code, mc.absence_start, mc.absence_end, mc.absence_hours, mc.is_partial
+         SELECT mc.cid_code, mc.absence_hours, mc.is_partial, COALESCE(mc.validated, false) AS validated
            FROM rh_medical_certificates mc
           WHERE mc.employee_id = $1
             AND d.dt::date BETWEEN mc.absence_start AND mc.absence_end
-            AND COALESCE(mc.validated, false) = true
-          ORDER BY mc.absence_start DESC
+            -- Reprovado fica de fora; o que espera o RH vem só para avisar na tela.
+            AND (COALESCE(mc.validated, false) = true OR mc.rejection_reason IS NULL)
+          ORDER BY COALESCE(mc.validated, false) DESC, COALESCE(mc.is_partial, false), mc.absence_start DESC
           LIMIT 1
        ) mc ON true`;
 
@@ -1819,6 +1783,8 @@ async function queryCartaoDays({ employeeId, orgId, start, end, capabilities }) 
        sched.schedule_name,
        h.name AS holiday_name,
        ${absenceTypes.length ? `COALESCE(${absenceTypes.join(', ')})` : 'NULL'} AS absence_type,
+       (mc.validated IS TRUE) AS medical_validated,
+       (mc.validated IS FALSE) AS medical_pending,
        mc.cid_code AS medical_cid,
        mc.absence_hours AS medical_hours,
        mc.is_partial AS medical_partial,
