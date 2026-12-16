@@ -34,7 +34,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useRhRuntimeLogs, useRhConnectedDevices } from "@/hooks/use-rh";
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { AppVersionsPanel } from "@/components/rh/AppVersionsPanel";
 
 const LEVEL_COLORS: Record<string, string> = {
   debug: "bg-slate-500",
@@ -122,7 +122,7 @@ export default function RHLogs() {
               <Monitor className="h-4 w-4" /> Logs em Tempo Real
             </TabsTrigger>
             <TabsTrigger value="devices" className="flex gap-2 items-center">
-              <Smartphone className="h-4 w-4" /> Dispositivos dos Promotores
+              <Smartphone className="h-4 w-4" /> Versões do app
             </TabsTrigger>
           </TabsList>
 
@@ -213,63 +213,11 @@ export default function RHLogs() {
           </TabsContent>
 
           <TabsContent value="devices" className="space-y-4 pt-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {loadingDevices ? (
-                Array(6).fill(0).map((_, i) => (
-                  <Card key={i} className="animate-pulse bg-muted h-32" />
-                ))
-              ) : devices?.length === 0 ? (
-                <div className="col-span-full py-12 text-center text-muted-foreground">
-                  Nenhum dispositivo registrado ainda.
-                </div>
-              ) : (
-                devices?.map((dev: any, idx: number) => (
-                  <Card key={idx} className="overflow-hidden hover:border-primary/50 transition-colors">
-                    <CardHeader className="p-4 pb-2 space-y-0">
-                      <div className="flex items-center gap-3">
-                        <Avatar className="h-10 w-10">
-                          <AvatarImage src={dev.photo_url} />
-                          <AvatarFallback><User className="h-5 w-5" /></AvatarFallback>
-                        </Avatar>
-                        <div className="flex-1 min-w-0">
-                          <CardTitle className="text-sm truncate">{dev.employee_name}</CardTitle>
-                          <CardDescription className="text-xs truncate">{dev.employee_email}</CardDescription>
-                        </div>
-                      </div>
-                    </CardHeader>
-                    <CardContent className="p-4 pt-2 space-y-2">
-                      <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                        <Smartphone className="h-3 w-3" />
-                        <span className="truncate">{dev.device_info || 'Dispositivo Desconhecido'}</span>
-                      </div>
-                      <div className="flex justify-between items-center text-[10px]">
-                        <div className="flex items-center gap-1">
-                          <Badge variant="outline" className="text-[9px]">v{dev.app_version || '?'}</Badge>
-                          <span className="text-muted-foreground">IP: {dev.ip_address || '—'}</span>
-                        </div>
-                        <span className="text-muted-foreground">
-                          Visto em: {dev.last_seen ? format(new Date(dev.last_seen), "dd/MM HH:mm", { locale: ptBR }) : '—'}
-                        </span>
-                      </div>
-                      <div className="pt-2 border-t border-border mt-2">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="w-full h-7 text-[10px] gap-1"
-                          onClick={() => {
-                            setLevelFilter("all");
-                            setSearch(dev.employee_email || dev.employee_name || "");
-                            setActiveTab("logs");
-                          }}
-                        >
-                          <Activity className="h-3 w-3" /> Ver Logs deste Aparelho
-                        </Button>
-                      </div>
-                    </CardContent>
-                  </Card>
-                ))
-              )}
-            </div>
+            <AppVersionsPanel
+              people={devices}
+              isLoading={loadingDevices}
+              onShowLogs={(term) => { setLevelFilter("all"); setSearch(term); setActiveTab("logs"); }}
+            />
           </TabsContent>
         </Tabs>
 

@@ -15,6 +15,7 @@ import { format } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { api } from "@/lib/api";
 import { logger } from "@/lib/logger";
+import { startVersionReports } from "@/lib/app-device";
 import { renewPromotorSession } from "@/lib/promotor-renew";
 import { PROMOTOR_AUTH_INVALID_EVENT } from "@/lib/promotor-session";
 import { cn } from "@/lib/utils";
@@ -36,6 +37,8 @@ export default function AccessOnlyHome() {
     window.addEventListener(PROMOTOR_AUTH_INVALID_EVENT, goToLogin);
     return () => window.removeEventListener(PROMOTOR_AUTH_INVALID_EVENT, goToLogin);
   }, [navigate]);
+
+  useEffect(() => startVersionReports(), []);
 
   const handleLogout = () => {
     localStorage.removeItem('promotor_token');

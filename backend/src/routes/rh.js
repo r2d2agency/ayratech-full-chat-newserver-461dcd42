@@ -19,6 +19,7 @@ import {
 } from '../lib/time-calc.js';
 import { resolveDaySchedule } from '../lib/work-schedule.js';
 import { vacationStatusFor } from '../lib/vacation-status.js';
+import { listAppDevices } from '../lib/app-devices.js';
 
 
 const router = express.Router();
@@ -4120,6 +4121,7 @@ router.get('/connected-devices', async (req, res) => {
 
     const result = await query(
       `SELECT 
+        e.id as employee_id,
         e.full_name as employee_name, 
         e.email as employee_email,
         e.photo_url,
@@ -4129,10 +4131,13 @@ router.get('/connected-devices', async (req, res) => {
        FROM collaborator_app_access caa
        JOIN employees e ON e.id = caa.employee_id
        WHERE e.organization_id = $1
+         AND e.status::text IS DISTINCT FROM 'desligado'
+         AND caa.access_status IN ('liberado', 'aguardando_login', 'ativo')
        ORDER BY caa.last_login DESC NULLS LAST`,
       [orgId]
     );
-    res.json(result.rows);
+    const devices = await listAppDevices(orgId);
+    res.json(result.rows.map((row) => ({ ...row, devices: devices.get(row.employee_id) || [] })));
   } catch (err) {
     logError('rh.devices.list', err);
     res.status(500).json({ 

@@ -22,7 +22,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Progress } from "@/components/ui/progress";
 import { useLiveQuery } from "dexie-react-hooks";
 import { cn } from "@/lib/utils";
-import { formatAppVersion, loadAppVersion, type AppVersion } from "@/lib/app-version";
+import { formatRunningVersion } from "@/lib/app-version";
 import { forceAppUpdate } from "@/lib/force-app-update";
 
 export default function PromotorConfig() {
@@ -33,7 +33,6 @@ export default function PromotorConfig() {
   const [hardResetConfirmText, setHardResetConfirmText] = useState('');
   const [hardResetting, setHardResetting] = useState(false);
   const [queueCount, setQueueCount] = useState(0);
-  const [appVersion, setAppVersion] = useState<AppVersion | null>(null);
   const { sync, isSyncing, syncProgress } = useOfflineSync();
   const { data: settings } = usePromotorSettings();
   const updateSettings = usePromotorUpdateSettings();
@@ -47,7 +46,6 @@ export default function PromotorConfig() {
   const totalQueue = (livePendingUploads || 0) + (livePendingCalls || 0);
 
   useEffect(() => {
-    void loadAppVersion().then(setAppVersion);
   }, []);
 
   const [theme, setTheme] = useState(settings?.theme || 'auto');
@@ -248,6 +246,7 @@ export default function PromotorConfig() {
       const thm = localStorage.getItem('promotor-theme');
       const offlineLogins = localStorage.getItem('promotor_offline_logins');
       const lastEmployee = localStorage.getItem('promotor_last_employee_id');
+      const deviceId = localStorage.getItem('promotor_device_id');
       localStorage.clear();
       sessionStorage.clear();
       if (token) localStorage.setItem('promotor_token', token);
@@ -255,6 +254,7 @@ export default function PromotorConfig() {
       if (thm) localStorage.setItem('promotor-theme', thm);
       if (offlineLogins) localStorage.setItem('promotor_offline_logins', offlineLogins);
       if (lastEmployee) localStorage.setItem('promotor_last_employee_id', lastEmployee);
+      if (deviceId) localStorage.setItem('promotor_device_id', deviceId);
 
       toast({ title: '✅ Fila limpa e app resetado', description: 'Recarregando...' });
       setTimeout(() => window.location.reload(), 800);
@@ -551,7 +551,7 @@ export default function PromotorConfig() {
               <span className="flex items-center gap-2"><Download className="h-4 w-4" /> PWA</span>
               <span className={pwaInstalled ? 'text-green-600' : 'text-muted-foreground'}>{pwaInstalled ? 'Instalado' : 'Navegador'}</span>
             </div>
-            <p className="text-xs text-muted-foreground">{formatAppVersion(appVersion)}</p>
+            <p className="text-xs text-muted-foreground">{formatRunningVersion()}</p>
           </CardContent>
         </Card>
       </div>

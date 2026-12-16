@@ -17,6 +17,7 @@ import { readCheckinWindowConfig } from '../lib/checkin-window-config.js';
 import { resolveOfflineInstant } from '../lib/offline-instant.js';
 import { canWorkRoute, ensureRouteExecutorColumn, routeExecutor, workedOnRoute } from '../lib/route-executor.js';
 import { once } from '../lib/once.js';
+import { noteDeviceSeen, parseDeviceReport, saveDeviceReport } from '../lib/app-devices.js';
 
 const router = express.Router();
 
@@ -245,6 +246,10 @@ const authenticatePromotor = async (req, res, next) => {
       organization_id: decoded.organizationId,
     });
 
+    if (decoded.appType === 'promotor') {
+      noteDeviceSeen({ employeeId: decoded.employeeId, organizationId: decoded.organizationId, userAgent: req.headers['user-agent'] });
+    }
+
     next();
   } catch (e) {
     return res.status(401).json({ error: 'Token inválido ou expirado' });
@@ -332,6 +337,21 @@ router.post('/session/renew', authenticatePromotor, async (req, res) => {
   } catch (err) {
     logError('promotor.session-renew', err);
     res.status(500).json({ error: 'Erro ao renovar a sessão' });
+  }
+});
+
+// Versão do app em uso neste aparelho (RH > Logs > Versões do app)
+router.post('/app-device', authenticatePromotor, async (req, res) => {
+  try {
+    const report = parseDeviceReport(req.body);
+    if (!report) return res.status(400).json({ error: 'Dados do aparelho inválidos' });
+    if (req.appType === 'promotor') {
+      await saveDeviceReport({ employeeId: req.employeeId, organizationId: req.organizationId, userAgent: req.headers['user-agent'] }, report);
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    logError('promotor.app-device', err);
+    res.status(500).json({ error: 'Erro ao registrar o aparelho' });
   }
 });
 

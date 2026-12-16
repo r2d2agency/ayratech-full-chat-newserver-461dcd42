@@ -9,6 +9,7 @@ const KEEP_KEYS = [
   'promotor-theme',
   'promotor_offline_logins',
   'promotor_last_employee_id',
+  'promotor_device_id',
 ];
 
 export async function forceAppUpdate(): Promise<void> {

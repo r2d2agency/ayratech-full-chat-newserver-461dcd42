@@ -6,6 +6,7 @@ import { useOfflineSync, OfflineSyncProvider } from "@/hooks/use-offline-sync";
 import { useLiveQuery } from "dexie-react-hooks";
 import { db } from "@/lib/offline-db";
 import { PROMOTOR_AUTH_INVALID_EVENT, isPromotorTokenExpired } from "@/lib/promotor-session";
+import { startVersionReports } from "@/lib/app-device";
 import { renewPromotorSession } from "@/lib/promotor-renew";
 import { cn } from "@/lib/utils";
 import { startGpsWarmup } from "@/lib/get-position";
@@ -74,6 +75,9 @@ function PromotorLayoutInner({ children }: PromotorLayoutProps) {
   // GPS aquecido enquanto o app está na tela: sem internet o iPhone demora a
   // achar a posição, e o check-in falhava até reabrir o app algumas vezes.
   useEffect(() => startGpsWarmup(), []);
+
+  // O RH acompanha quais aparelhos ainda precisam atualizar o app.
+  useEffect(() => startVersionReports(), []);
 
   // Apply saved promotor theme on mount
   useEffect(() => {

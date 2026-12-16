@@ -105,9 +105,11 @@ export const logger = {
           employee_id: employeeId,
           device,
           app_version: appVersion?.version || null,
-          build_id: appVersion?.buildId || null,
-          build_time: appVersion?.buildTime || null,
-          commit_short: appVersion?.commitShort || null,
+          // Versão que está rodando no aparelho. O version.json é o que está
+          // publicado no servidor, e os dois diferem em quem não atualizou.
+          build_time: __APP_BUILD_TIME__,
+          published_build_id: appVersion?.buildId || null,
+          published_build_time: appVersion?.buildTime || null,
           context,
           error: stack_trace ? { stack: stack_trace } : undefined
         }
