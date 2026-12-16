@@ -3,7 +3,7 @@
 
 export const PROMOTOR_AUTH_INVALID_EVENT = 'promotor-auth-invalid';
 
-interface PromotorClaims { employeeId?: string; organizationId?: string; exp?: number }
+interface PromotorClaims { employeeId?: string; organizationId?: string; iat?: number; exp?: number }
 
 export function decodePromotorToken(token: string | null | undefined): PromotorClaims | null {
   try {
@@ -39,6 +39,12 @@ export function getPromotorSessionPath(online = navigator.onLine): string | null
   return '/promotor/home';
 }
 
+/** Login com mais de um dia: hora de renovar, para não vencer aos 30 dias. */
+export function shouldRenewPromotorToken(token: string | null | undefined, now = Date.now()): boolean {
+  const iat = decodePromotorToken(token)?.iat;
+  return typeof iat === 'number' && !isPromotorTokenExpired(token, now) && now - iat * 1000 > 24 * 60 * 60 * 1000;
+}
+
 export function invalidatePromotorSession(usedToken: string | null | undefined) {
   // Só derruba a sessão se o token recusado ainda é o atual.
   if (!usedToken || localStorage.getItem('promotor_token') !== usedToken) return;
@@ -47,13 +53,32 @@ export function invalidatePromotorSession(usedToken: string | null | undefined) 
 }
 
 /**
- * Token para reenviar um item da fila. Vale o token de quando o item foi
- * gravado; se ele venceu, usa o atual — desde que seja o MESMO colaborador.
+ * Quem está usando o aparelho. Continua respondendo depois que a sessão vence
+ * (o token é apagado, mas o último colaborador fica guardado).
  */
-export function tokenForQueuedItem(captured: string | null | undefined, current: string | null | undefined): string | null {
-  if (!captured) return current || null;
-  if (!current || captured === current) return captured;
-  const a = decodePromotorToken(captured);
-  const b = decodePromotorToken(current);
-  return a?.employeeId && a.employeeId === b?.employeeId ? current : captured;
+export function currentPromotorId(store: Pick<Storage, 'getItem'> = localStorage): string | null {
+  const fromToken = decodePromotorToken(store.getItem('promotor_token'))?.employeeId;
+  if (fromToken) return String(fromToken);
+  const last = store.getItem('promotor_last_employee_id');
+  if (last) return last;
+  try { return JSON.parse(store.getItem('promotor_employee') || '{}')?.id || null; } catch { return null; }
+}
+
+/** Dono de um item da fila: o gravado nele ou, nos antigos, o do token. */
+export function queuedItemOwner(item: { employeeId?: string | null; token?: string | null; headers?: Record<string, string> | null }): string | null {
+  const token = item.token || String(item.headers?.Authorization || '').replace(/^Bearer /, '');
+  return item.employeeId || decodePromotorToken(token)?.employeeId || null;
+}
+
+/**
+ * Token para reenviar um item da fila: o atual, desde que seja o MESMO
+ * colaborador que gravou o item. Um ponto batido logo depois de a sessão
+ * vencer é gravado sem token válido ("null"); quem diz de quem ele é, nesse
+ * caso, é o `owner`. Nunca envia o item de um colaborador em nome de outro.
+ */
+export function tokenForQueuedItem(captured: string | null | undefined, current: string | null | undefined, owner?: string | null): string | null {
+  if (!captured && !owner) return current || null;
+  if (!current || captured === current) return captured || null;
+  const itemOwner = owner || decodePromotorToken(captured)?.employeeId;
+  return itemOwner && itemOwner === decodePromotorToken(current)?.employeeId ? current : captured || null;
 }

@@ -6,6 +6,7 @@ import { useOfflineSync, OfflineSyncProvider } from "@/hooks/use-offline-sync";
 import { useLiveQuery } from "dexie-react-hooks";
 import { db } from "@/lib/offline-db";
 import { PROMOTOR_AUTH_INVALID_EVENT, isPromotorTokenExpired } from "@/lib/promotor-session";
+import { renewPromotorSession } from "@/lib/promotor-renew";
 import { cn } from "@/lib/utils";
 import { startGpsWarmup } from "@/lib/get-position";
 import { usePromotorNotifications, usePromotorMarkRead, useLocationTracking } from "@/hooks/use-promotor";
@@ -96,9 +97,13 @@ function PromotorLayoutInner({ children }: PromotorLayoutProps) {
   // Sessão vencida/recusada: pede login. A fila offline continua no aparelho e
   // é enviada assim que o mesmo colaborador entrar de novo.
   useEffect(() => {
-    const goToLogin = () => navigate('/promotor/login', { replace: true });
+    const goToLogin = () => {
+      if (!localStorage.getItem('promotor_token') && localStorage.getItem('supervisor_token')) return;
+      navigate('/promotor/login', { replace: true });
+    };
     const token = localStorage.getItem('promotor_token');
     if (token && isOnline && isPromotorTokenExpired(token)) goToLogin();
+    else if (isOnline) void renewPromotorSession();
     window.addEventListener(PROMOTOR_AUTH_INVALID_EVENT, goToLogin);
     return () => window.removeEventListener(PROMOTOR_AUTH_INVALID_EVENT, goToLogin);
   }, [isOnline, navigate]);

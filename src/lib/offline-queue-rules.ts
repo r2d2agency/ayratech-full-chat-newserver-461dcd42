@@ -1,6 +1,8 @@
 // Regras puras da fila offline (sem Dexie/React), testadas em
 // tests/offline.test.ts.
 
+import { queuedItemOwner } from './promotor-session.ts';
+
 export const MAX_API_ATTEMPTS = 50;
 export const TERMINAL_MARKER = '(não será reenviado automaticamente)';
 
@@ -13,6 +15,8 @@ export interface QueueItem {
   error?: string;
   attempts?: number;
   accountKey?: string | null;
+  employeeId?: string | null;
+  headers?: Record<string, string>;
 }
 
 export function isTerminalCall(call: QueueItem): boolean {
@@ -26,6 +30,8 @@ export type FailureKind = 'network' | 'auth' | 'already_done' | 'retry' | 'rejec
 export function classifyFailure(url: string, status: number | undefined, response: any): FailureKind {
   if (typeof status !== 'number') return 'network';
   if (status === 401) return 'auth';
+  // Gravado com o login de outro aplicativo: espera o login do colaborador.
+  if (status === 403 && response?.error === 'Token inválido para este app') return 'auth';
   if (status === 408 || status === 425 || status === 429 || status >= 500) return 'retry';
   const code = response?.error_code || response?.code || response?.error;
   // A 1ª tentativa chegou ao servidor mas a resposta se perdeu: já está feito.
@@ -43,7 +49,10 @@ const routeIdOf = (url: string) => url.match(/\/promotor\/routes\/([^/]+)\//)?.[
  * checkout da rota → checkout da loja → foto. Devolve a chamada que segura esta.
  */
 export function findBlockingCall<T extends QueueItem>(call: T, all: T[]): T | undefined {
-  const alive = all.filter((o) => o.id !== call.id && o.accountKey === call.accountKey && !isTerminalCall(o));
+  // Celular compartilhado: o que é de um colega não segura o meu envio.
+  const owner = queuedItemOwner(call);
+  const mine = (o: T) => !owner || queuedItemOwner(o) === owner;
+  const alive = all.filter((o) => o.id !== call.id && o.accountKey === call.accountKey && mine(o) && !isTerminalCall(o));
   const earlier = alive.filter((o) => (o.id || 0) < (call.id || 0));
   const routeId = routeIdOf(call.url);
 

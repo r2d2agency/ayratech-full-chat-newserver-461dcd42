@@ -7,7 +7,7 @@ import { onlineManager } from '@tanstack/react-query';
 import { forgetLocalEvidence } from '@/lib/route-evidence';
 import { MAX_API_ATTEMPTS, classifyFailure, findBlockingCall, isTerminalCall } from '@/lib/offline-queue-rules';
 import { clearActionForCall } from '@/lib/offline-actions';
-import { invalidatePromotorSession, tokenForQueuedItem } from '@/lib/promotor-session';
+import { currentPromotorId, decodePromotorToken, invalidatePromotorSession, isPromotorTokenExpired, queuedItemOwner, tokenForQueuedItem } from '@/lib/promotor-session';
 
 // navigator.onLine do iOS diz 'online' em Wi-Fi sem internet. Distingue 'sem
 // rede de verdade' (não é culpa da foto) de uma falha daquele envio.
@@ -459,7 +459,9 @@ function useOfflineSyncState() {
           await db.pending_uploads.update(upload.id!, { status: 'failed', error: 'Foto pertence a outra conta. Entre com o usuário original para sincronizar.' });
           return;
         }
-        const authToken = tokenForQueuedItem(upload.token, localStorage.getItem('promotor_token'));
+        const authToken = tokenForQueuedItem(upload.token, localStorage.getItem('promotor_token'),
+          // Foto enviada pelo painel, no mesmo navegador, continua com o login do painel.
+          decodePromotorToken(upload.token) ? null : queuedItemOwner(upload));
 
         const uploadStartedAt = Date.now();
         // Upload com timeout: o Safari/iOS encerra a conexão silenciosamente
@@ -650,7 +652,14 @@ function useOfflineSyncState() {
         const resolvedUrl = resolveRefs(call.url);
         const resolvedHeaders = resolveRefs(call.headers) || {};
         const capturedToken = String(resolvedHeaders.Authorization || '').replace(/^Bearer /, '') || null;
-        sentToken = tokenForQueuedItem(capturedToken, localStorage.getItem('promotor_token'));
+        const currentToken = localStorage.getItem('promotor_token');
+        sentToken = tokenForQueuedItem(capturedToken, currentToken, queuedItemOwner(call));
+        // Sem sessão válida do dono, o servidor só recusaria. Fica guardado até
+        // ele entrar de novo, sem segurar os itens de quem está logado agora.
+        if (sentToken !== currentToken && isPromotorTokenExpired(sentToken)) {
+          await db.pending_api_calls.update(call.id!, { status: 'pending', error: 'Aguardando o login de quem registrou para enviar.' });
+          continue;
+        }
         if (sentToken) resolvedHeaders.Authorization = `Bearer ${sentToken}`;
 
         // Final safety check
@@ -717,7 +726,12 @@ function useOfflineSyncState() {
             status: 'pending',
             error: kind === 'network' ? 'Aguardando internet para enviar.' : 'Sessão expirada. Entre novamente para enviar.',
           });
-          if (kind === 'auth') invalidatePromotorSession(sentToken);
+          if (kind === 'auth') {
+            const isCurrent = sentToken === localStorage.getItem('promotor_token');
+            invalidatePromotorSession(sentToken);
+            // Sessão antiga de outra pessoa: não para os itens de quem está logado.
+            if (!isCurrent) continue;
+          }
           break;
         }
         if (kind === 'already_done') {
@@ -1008,6 +1022,7 @@ function useOfflineSyncState() {
         timestamp: Date.now(),
         token,
         accountKey: getCurrentOfflineAccountKey(),
+        employeeId: currentPromotorId(),
         status: 'pending',
         localId
       });
@@ -1024,6 +1039,7 @@ function useOfflineSyncState() {
             timestamp: Date.now(),
             token,
             accountKey: getCurrentOfflineAccountKey(),
+            employeeId: currentPromotorId(),
             status: 'pending',
             localId
           });
@@ -1076,6 +1092,7 @@ function useOfflineSyncState() {
       ...config,
       idempotencyKey: config.idempotencyKey || `offline_${Date.now()}_${Math.random().toString(36).slice(2)}`,
       accountKey: getCurrentOfflineAccountKey(),
+      employeeId: currentPromotorId(),
       status: 'pending',
       timestamp: Date.now()
     };

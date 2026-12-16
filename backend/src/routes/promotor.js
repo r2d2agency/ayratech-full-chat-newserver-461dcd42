@@ -11,61 +11,12 @@ import fs from 'fs';
 import path from 'path';
 import { validatePdvLocation, ensurePdvGeofenceColumn, recordGeofenceAttempt } from '../lib/geofence.js';
 import { ensureExtraManagersColumn, managedBy } from '../lib/employee-managers.js';
-import { parseWorkSchedule, resolveDaySchedule, normalizeDow } from '../lib/work-schedule.js';
-import { DEFAULT_ENTRY, DEFAULT_EXIT, formatHHMM } from '../lib/time-calc.js';
+import { resolvePunchJornada } from '../lib/punch-schedule.js';
 import { routeSlotKey, describeRouteWindow, computeRouteWindow, instantToSaoPauloMinutes, normalizeTimeToHHMM, NO_SLOT } from '../lib/route-time-window.js';
 import { readCheckinWindowConfig } from '../lib/checkin-window-config.js';
 import { resolveOfflineInstant } from '../lib/offline-instant.js';
 import { canWorkRoute, ensureRouteExecutorColumn, routeExecutor, workedOnRoute } from '../lib/route-executor.js';
-
-const hhmmOf = (minutes) => (minutes == null ? null : formatHHMM(minutes));
-
-// True when a jornada carries no real intent: the flat legacy "08:00-17:00", or
-// the DEFAULT_SCHEDULE the collaborator form pre-fills (08:00-17:00 with an
-// identical dayConfig on every day). Such a value must not outrank the
-// organization's global jornada, or the app rejects a legitimate early punch.
-function isAutoFilledJornada(raw) {
-  if (raw == null) return true;
-  let parsed = raw;
-  if (typeof raw === 'string') {
-    const str = raw.trim();
-    if (!str) return true;
-    if (!str.startsWith('{')) return /^0?8:00\s*(?:-|até|ate|ao)\s*0?17:00$/i.test(str);
-    try { parsed = JSON.parse(str); } catch { return true; }
-  }
-  if (!parsed || typeof parsed !== 'object') return true;
-  const isDefaultWindow = (c) => (c?.entry ?? c?.start) === '08:00' && (c?.exit ?? c?.end) === '17:00';
-  const defaultDays = { seg: true, ter: true, qua: true, qui: true, sex: true, sab: false, dom: false };
-  // A change in which days are workdays is real intent even when the hours
-  // themselves are the default 08:00-17:00 (e.g. enabling Saturday while keeping
-  // default hours). Otherwise a customized "folga só no domingo" schedule is
-  // mistaken for the auto-filled default and the point falls back to the org
-  // default, which rests on Saturday.
-  if (parsed.days && typeof parsed.days === 'object') {
-    for (const k of Object.keys(defaultDays)) {
-      if (parsed.days[k] !== undefined && Boolean(parsed.days[k]) !== defaultDays[k]) return false;
-    }
-  }
-  if (parsed.days && typeof parsed.days === 'object') {
-    for (const k of Object.keys(defaultDays)) {
-      if (parsed.days[k] !== undefined && Boolean(parsed.days[k]) !== defaultDays[k]) return false;
-    }
-  }
-  const dayConfig = parsed.dayConfig;
-  const anyFilledDay = dayConfig && typeof dayConfig === 'object'
-    ? Object.values(dayConfig).some((d) => d && (d.entry || d.start) && (d.exit || d.end) && !isDefaultWindow(d))
-    : false;
-  // A dayConfig block on a day that is off by default (sab/dom) is also intent,
-  // even with default hours.
-  const hasNonDefaultDayConfig = dayConfig && typeof dayConfig === 'object'
-    ? Object.keys(dayConfig).some((k) => !defaultDays[k] && dayConfig[k] && (dayConfig[k].entry || dayConfig[k].start) && (dayConfig[k].exit || dayConfig[k].end))
-    : false;
-  if (anyFilledDay || hasNonDefaultDayConfig) return false;
-  // No dayConfig at all, or every day is 08:00-17:00: only the top-level window
-  // decides, and it counts as intent only if it is not the default.
-  if (isDefaultWindow(parsed)) return true;
-  return !isDefaultWindow(parsed) && !parsed.entry && !parsed.exit && !parsed.work_start;
-}
+import { once } from '../lib/once.js';
 
 const router = express.Router();
 
@@ -272,6 +223,9 @@ async function isOrgAdmin(userId, orgId) {
 const authenticatePromotor = async (req, res, next) => {
   const authHeader = req.headers.authorization;
   if (!authHeader?.startsWith('Bearer ')) return res.status(401).json({ error: 'Token não fornecido' });
+  // Falha de configuração do servidor não é sessão vencida: um 401 aqui faria
+  // todos os celulares apagarem o login.
+  if (!process.env.JWT_SECRET) return res.status(503).json({ error: 'Servidor iniciando. Tente novamente em instantes.' });
   const token = authHeader.replace('Bearer ', '');
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
@@ -280,6 +234,7 @@ const authenticatePromotor = async (req, res, next) => {
     }
     req.employeeId = decoded.employeeId;
     req.organizationId = decoded.organizationId;
+    req.appType = decoded.appType;
 
     // Enriquece os logs estruturados desta requisição — sem isso, todo erro
     // do app do promotor aparecia nos logs sem nenhuma identificação de quem
@@ -351,6 +306,32 @@ router.post('/login', async (req, res) => {
   } catch (err) {
     logError('promotor.login', err);
     res.status(500).json({ error: 'Erro no login' });
+  }
+});
+
+// =============================================
+// PROMOTOR: RENOVAR A SESSÃO
+// =============================================
+// O login vale 30 dias. Sem renovar, quem entrou no mesmo dia perdia o acesso
+// junto, no começo do expediente. O app chama isto uma vez por dia de uso.
+router.post('/session/renew', authenticatePromotor, async (req, res) => {
+  try {
+    if (req.appType !== 'promotor') return res.json({ token: null });
+    const acc = await query(
+      `SELECT 1 FROM collaborator_app_access
+        WHERE employee_id = $1 AND access_status IN ('liberado', 'aguardando_login', 'ativo')`,
+      [req.employeeId]
+    );
+    if (!acc.rows.length) return res.json({ token: null });
+    const token = jwt.sign(
+      { employeeId: req.employeeId, organizationId: req.organizationId, appType: 'promotor' },
+      process.env.JWT_SECRET,
+      { expiresIn: '30d' }
+    );
+    res.json({ token });
+  } catch (err) {
+    logError('promotor.session-renew', err);
+    res.status(500).json({ error: 'Erro ao renovar a sessão' });
   }
 });
 
@@ -644,59 +625,18 @@ router.get('/home', authenticatePromotor, async (req, res) => {
 
     // 3. Fallback to general work schedule (Jornada) - ONLY if no Scale (Escala) exists
     if (!scheduleStart) {
-      // Sem escala específica, a jornada global da organização é a fonte oficial.
-      // A jornada individual só é usada quando realmente está preenchida.
-      const individualRaw = employee.rows[0]?.work_schedule;
-      // Sem jornada individual e sem global, cai no padrão só como último caso.
-      // A individual só entra quando tem entrada/saída reais: o formulário de
-      // colaboradores grava `days`/`dayConfig`, que não define jornada nenhuma.
-      const individualParsed = safeParseObj(individualRaw);
-      const hasIndividualSchedule = !!(individualParsed?.entry || individualParsed?.work_start)
-        || !!(individualParsed?.dayConfig && Object.keys(individualParsed.dayConfig || {}).length);
-      const individualIsLegacyDefault = !individualParsed
-        && String(individualRaw || '').trim() === '08:00-17:00';
-      const wsRaw = (hasIndividualSchedule && !individualIsLegacyDefault)
-        ? individualRaw
-        : (employee.rows[0]?.organization_work_schedule || '08:00-17:00');
-      try {
-        const parsed = typeof wsRaw === 'object' ? wsRaw : (typeof wsRaw === 'string' && wsRaw.trim().startsWith('{') ? JSON.parse(wsRaw) : null);
-        if (parsed) {
-          const dowRes = await query("SELECT EXTRACT(DOW FROM (NOW() AT TIME ZONE 'America/Sao_Paulo'))::int as dow");
-          const dow = Number(dowRes.rows[0].dow);
-          const legacyKey = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sab'][dow];
-          const day = parsed.dayConfig?.[String(dow)] || parsed.dayConfig?.[dow] || parsed.dayConfig?.[legacyKey];
-          if (day) {
-            if (day.enabled === false) {
-              globalDayOff = true;
-              scheduleSource = 'JORNADA_GLOBAL';
-              scheduleStart = '00:00';
-              scheduleEnd = '00:00';
-            } else {
-              scheduleStart = day.start || day.entry || null;
-              scheduleEnd = day.end || day.exit || null;
-              scheduleSource = (hasIndividualSchedule && !individualIsLegacyDefault) ? 'JORNADA_FUNCIONARIO' : 'JORNADA_GLOBAL';
-            }
-          } else if (parsed.entry) {
-            scheduleStart = parsed.entry;
-            scheduleEnd = parsed.exit || '17:00';
-            scheduleSource = (hasIndividualSchedule && !individualIsLegacyDefault) ? 'JORNADA_FUNCIONARIO' : 'JORNADA_GLOBAL';
-          }
-        }
-        
-        if (!scheduleStart) {
-          const parts = String(wsRaw).split('-');
-          if (parts.length >= 2) { 
-            scheduleStart = parts[0].trim(); 
-            scheduleEnd = parts[1].trim(); 
-          }
-        }
-      } catch {
-        const parts = String(wsRaw).split('-');
-        if (parts.length >= 2) { 
-          scheduleStart = parts[0].trim(); 
-          scheduleEnd = parts[1].trim(); 
-        }
-      }
+      // Mesma regra do registro do ponto (POST /punch): o botão não pode
+      // bloquear um horário que o registro aceita.
+      const dowRes = await query("SELECT EXTRACT(DOW FROM (NOW() AT TIME ZONE 'America/Sao_Paulo'))::int as dow");
+      const jornada = resolvePunchJornada({
+        employee: employee.rows[0]?.work_schedule,
+        organizationSchedule: employee.rows[0]?.organization_work_schedule,
+        dow: Number(dowRes.rows[0].dow),
+      });
+      scheduleStart = jornada.start;
+      scheduleEnd = jornada.end;
+      scheduleSource = jornada.source;
+      globalDayOff = jornada.dayOff;
     } else {
       logInfo('promotor.home.schedule', { type: 'SCALE', start: scheduleStart, end: scheduleEnd, empId });
     }
@@ -710,7 +650,7 @@ router.get('/home', authenticatePromotor, async (req, res) => {
         today_routes: todayRoutes, active_route: activeRoute || null, next_route: nextRoute || null,
         completed_routes_count: completedRoutes.length, pending_routes_count: pendingRoutes.length,
         has_routes_today: hasRoutesToday, pdv_visits: pdvVisits,
-        schedule_status: { work_schedule: 'Folga', schedule_start: null, schedule_end: null, schedule_source: 'JORNADA_GLOBAL', is_within_schedule: false, has_overtime_approval: false, overtime_request: null },
+        schedule_status: { work_schedule: 'Folga', schedule_start: null, schedule_end: null, schedule_source: scheduleSource, is_within_schedule: false, has_overtime_approval: false, overtime_request: null },
       });
     }
 
@@ -1024,43 +964,15 @@ router.post('/punch', authenticatePromotor, async (req, res) => {
       const dowResult = await query("SELECT EXTRACT(DOW FROM ($1::date))::int AS dow", [today]);
       const dow = Number(dowResult.rows[0]?.dow ?? 0);
 
-      const resolved = resolveDaySchedule({
-        scale: null,
+      const jornada = resolvePunchJornada({
         employee: empRes.rows[0]?.work_schedule,
         organizationSchedule: empRes.rows[0]?.organization_work_schedule,
-        isoDow: normalizeDow(dow),
+        dow,
       });
-
-      // O valor legado criado automaticamente no cadastro não deve bloquear o
-      // global: o formulário de colaboradores pré-preenche 08:00-17:00 com um
-      // dayConfig idêntico dia a dia, e esse objeto vazio de intenção era
-      // aceito como jornada explícita -- batendo o ponto contra 08:00 mesmo com
-      // a jornada global em 07:00.
-      const employeeSchedule = parseWorkSchedule(empRes.rows[0]?.work_schedule, normalizeDow(dow));
-      const isAutoFilled = isAutoFilledJornada(empRes.rows[0]?.work_schedule);
-      const individualIsExplicit = employeeSchedule.entry != null && !isAutoFilled;
-
-      if (individualIsExplicit) {
-        scheduleStart = hhmmOf(resolved.entry);
-        scheduleEnd = hhmmOf(resolved.exit);
-        scheduleSource = 'JORNADA_FUNCIONARIO';
-      } else if (resolved.isWorkday === false) {
-        // A folga pode vir do cadastro do colaborador ou da jornada global; a
-        // mensagem precisa dizer qual, senão o gestor procura a configuração
-        // errada quando a batida é recusada.
-        globalDayOff = true;
-        scheduleSource = resolved.source === 'JORNADA_FUNCIONARIO'
-          ? 'JORNADA_FUNCIONARIO'
-          : 'JORNADA_GLOBAL';
-      } else if (resolved.source === 'JORNADA_GLOBAL') {
-        scheduleStart = hhmmOf(resolved.entry);
-        scheduleEnd = hhmmOf(resolved.exit);
-        scheduleSource = 'JORNADA_GLOBAL';
-      } else {
-        scheduleStart = DEFAULT_ENTRY;
-        scheduleEnd = DEFAULT_EXIT;
-        scheduleSource = 'PADRAO';
-      }
+      scheduleStart = jornada.start;
+      scheduleEnd = jornada.end;
+      scheduleSource = jornada.source;
+      globalDayOff = jornada.dayOff;
 
       if (globalDayOff) {
         return res.status(403).json({
@@ -1651,7 +1563,8 @@ router.post('/documents/:id/refuse', authenticatePromotor, async (req, res) => {
 // =============================================
 // PROMOTOR: ASSINAR DOCUMENTO (com IP, dispositivo e geolocalização)
 // =============================================
-async function ensureDeliverySignatureColumns() {
+const ensureDeliverySignatureColumns = once(runEnsureDeliverySignatureColumns);
+async function runEnsureDeliverySignatureColumns() {
   const stmts = [
     `ALTER TABLE rh_document_deliveries ADD COLUMN IF NOT EXISTS signed_name VARCHAR(255)`,
     `ALTER TABLE rh_document_deliveries ADD COLUMN IF NOT EXISTS signature_image TEXT`,
@@ -1889,12 +1802,11 @@ router.put('/settings', authenticatePromotor, async (req, res) => {
 // =============================================
 // PROMOTOR: BIOMETRIA FACIAL (auto-cadastro pelo colaborador)
 // =============================================
-async function ensurePromotorFaceColumns() {
-  try {
-    await query(`ALTER TABLE employees ADD COLUMN IF NOT EXISTS face_descriptor JSONB`);
-    await query(`ALTER TABLE employees ADD COLUMN IF NOT EXISTS face_photo_url TEXT`);
-    await query(`ALTER TABLE employees ADD COLUMN IF NOT EXISTS face_enrolled_at TIMESTAMPTZ`);
-  } catch {}
+const ensurePromotorFaceColumns = once(runEnsurePromotorFaceColumns, { onError: (e) => logWarn('ensurePromotorFaceColumns.failed', { error: e?.message }) });
+async function runEnsurePromotorFaceColumns() {
+  await query(`ALTER TABLE employees ADD COLUMN IF NOT EXISTS face_descriptor JSONB`);
+  await query(`ALTER TABLE employees ADD COLUMN IF NOT EXISTS face_photo_url TEXT`);
+  await query(`ALTER TABLE employees ADD COLUMN IF NOT EXISTS face_enrolled_at TIMESTAMPTZ`);
 }
 
 router.get('/face-enrollment', authenticatePromotor, async (req, res) => {

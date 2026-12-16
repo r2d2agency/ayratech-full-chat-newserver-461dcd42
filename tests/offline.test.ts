@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { classifyFailure, findBlockingCall, isTerminalCall, TERMINAL_MARKER } from '../src/lib/offline-queue-rules.ts';
 import { applyActionsToHome, rollHomeToDate } from '../src/lib/offline-overlay.ts';
-import { isPromotorTokenExpired, tokenForQueuedItem } from '../src/lib/promotor-session.ts';
+import { currentPromotorId, isPromotorTokenExpired, shouldRenewPromotorToken, tokenForQueuedItem } from '../src/lib/promotor-session.ts';
 // @ts-ignore módulo JS do backend
 import { resolveOfflineInstant } from '../backend/src/lib/offline-instant.js';
 
@@ -92,4 +92,39 @@ test('checkout da loja espera todas as marcas, mesmo com uma em nova tentativa',
   const otherStore = { ...sibling, body: { pdv_id: 'p2' } };
   assert.equal(findBlockingCall(pdv, [otherStore, pdv]), undefined);
   assert.equal(findBlockingCall({ id: 3, url: '/api/merch/promotor/routes/r2/checkin' }, [sibling, pdv]), undefined);
+});
+
+test('ponto gravado com a sessão vencida sai com o novo login da mesma pessoa', () => {
+  const a = jwt({ employeeId: 'a', exp: 9e9 });
+  const b = jwt({ employeeId: 'b', exp: 9e9 });
+  assert.equal(tokenForQueuedItem('null', a, 'a'), a);
+  assert.equal(tokenForQueuedItem(null, a, 'a'), a);
+  // login do painel guardado no mesmo navegador
+  assert.equal(tokenForQueuedItem(jwt({ userId: 'u' }), a, 'a'), a);
+  // colega no mesmo celular: nunca em nome dele
+  assert.equal(tokenForQueuedItem('null', b, 'a'), 'null');
+  assert.equal(tokenForQueuedItem(null, b, 'a'), null);
+  // sem o token, vale o último colaborador do aparelho
+  const store = (v: Record<string, string>) => ({ getItem: (k: string) => v[k] ?? null });
+  assert.equal(currentPromotorId(store({ promotor_last_employee_id: 'a' })), 'a');
+  assert.equal(currentPromotorId(store({ promotor_token: b, promotor_last_employee_id: 'a' })), 'b');
+  assert.equal(classifyFailure('/api/promotor/punch', 403, { error: 'Token inválido para este app' }), 'auth');
+});
+
+test('item de um colega não segura a fila de quem está logado', () => {
+  const item = (id: number, employeeId?: string) => ({ id, url: '/api/promotor/punch', employeeId, status: 'pending' });
+  const mine = item(2, 'b');
+  assert.equal(findBlockingCall(mine, [item(1, 'a'), mine]), undefined);
+  assert.equal(findBlockingCall(mine, [item(1, 'b'), mine])?.id, 1);
+  // item antigo: o dono vem do token
+  const old = { ...item(1), headers: { Authorization: `Bearer ${jwt({ employeeId: 'b' })}` } };
+  assert.equal(findBlockingCall(mine, [old, mine]), old);
+});
+
+test('login é renovado com mais de um dia de uso', () => {
+  const now = Date.parse('2026-12-16T10:00:00Z'); const s = now / 1000; const d = 86400;
+  assert.equal(shouldRenewPromotorToken(jwt({ iat: s - 2 * d, exp: s + 28 * d }), now), true);
+  assert.equal(shouldRenewPromotorToken(jwt({ iat: s - 3600, exp: s + 30 * d }), now), false);
+  assert.equal(shouldRenewPromotorToken(jwt({ iat: s - 31 * d, exp: s - d }), now), false);
+  assert.equal(shouldRenewPromotorToken(null, now), false);
 });

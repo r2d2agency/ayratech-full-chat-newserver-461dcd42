@@ -15,6 +15,8 @@ import { format } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { api } from "@/lib/api";
 import { logger } from "@/lib/logger";
+import { renewPromotorSession } from "@/lib/promotor-renew";
+import { PROMOTOR_AUTH_INVALID_EVENT } from "@/lib/promotor-session";
 import { cn } from "@/lib/utils";
 
 export default function AccessOnlyHome() {
@@ -27,6 +29,13 @@ export default function AccessOnlyHome() {
   const employee = data?.employee;
   const todayVisits = data?.today_routes || []; // We use the same 'routes' data but display it as 'visits'
   const activeVisit = todayVisits.find((v: any) => v.status === 'in_progress');
+
+  useEffect(() => {
+    const goToLogin = () => navigate('/promotor/login', { replace: true });
+    void renewPromotorSession();
+    window.addEventListener(PROMOTOR_AUTH_INVALID_EVENT, goToLogin);
+    return () => window.removeEventListener(PROMOTOR_AUTH_INVALID_EVENT, goToLogin);
+  }, [navigate]);
 
   const handleLogout = () => {
     localStorage.removeItem('promotor_token');

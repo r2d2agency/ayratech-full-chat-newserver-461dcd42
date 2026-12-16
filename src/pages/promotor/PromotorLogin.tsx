@@ -3,6 +3,7 @@ import { Navigate, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { decodePromotorToken, getPromotorSessionPath } from "@/lib/promotor-session";
 import { clearOfflineCache, restoreOfflineCache } from "@/lib/offline-cache";
+import { claimOrphanQueue } from "@/lib/offline-owner";
 import { saveOfflineLogin, tryOfflineLogin, isNetworkFailure } from "@/lib/offline-login";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -33,6 +34,9 @@ export default function PromotorLogin() {
       try { previous = JSON.parse(localStorage.getItem('promotor_employee') || '{}')?.id || null; } catch { previous = null; }
     }
     const next = decodePromotorToken(token)?.employeeId || employee?.id || null;
+    // Itens gravados com a sessão vencida por uma versão antiga do app não dizem
+    // de quem são: pertencem a quem usava o aparelho antes deste login.
+    if (previous) await claimOrphanQueue(String(previous));
     if (previous && next && previous !== next) await clearOfflineCache(qc);
     localStorage.setItem('promotor_token', token);
     localStorage.setItem('promotor_employee', JSON.stringify(employee));

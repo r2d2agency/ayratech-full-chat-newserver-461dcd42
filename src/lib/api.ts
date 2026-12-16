@@ -1,4 +1,5 @@
 import { Capacitor } from '@capacitor/core';
+import { PROMOTOR_AUTH_INVALID_EVENT, invalidatePromotorSession } from './promotor-session';
 
 const ENV_API_URL = (import.meta.env.VITE_API_URL || 'https://api2.ayratech.app').replace(/\/$/, '');
 const isBrowser = typeof window !== 'undefined';
@@ -215,19 +216,6 @@ const clearScopedAuthTokens = (endpoint?: string) => {
     localStorage.removeItem('network_auth_token');
     return;
   }
-  if (endpoint?.startsWith('/api/promotor') || endpoint?.includes('/merch/promotor/')) {
-    localStorage.removeItem('promotor_token');
-    return;
-  }
-  if (
-    endpoint?.startsWith('/api/stock-count/route/') ||
-    endpoint?.startsWith('/api/stock-count/execute') ||
-    endpoint?.startsWith('/api/stock-count/postpone') ||
-    endpoint?.startsWith('/api/stock-count/justify')
-  ) {
-    localStorage.removeItem('promotor_token');
-    return;
-  }
   if (endpoint?.startsWith('/api/promoter-app')) {
     localStorage.removeItem('promoter_app_token');
     return;
@@ -236,8 +224,21 @@ const clearScopedAuthTokens = (endpoint?: string) => {
   window.sessionStorage.removeItem('user_org_id');
 };
 
-const notifyAuthInvalid = (endpoint?: string) => {
+const isPromotorSessionEndpoint = (endpoint: string) =>
+  endpoint.startsWith('/api/promotor') || endpoint.includes('/merch/promotor/') ||
+  ['route/', 'execute', 'postpone', 'justify'].some((p) => endpoint.startsWith(`/api/stock-count/${p}`));
+
+const notifyAuthInvalid = (endpoint?: string, sentToken?: string) => {
   if (!isBrowser) return;
+  if (endpoint && isPromotorSessionEndpoint(endpoint)) {
+    // Uma resposta atrasada (servidor lento) chegava depois do novo login e
+    // apagava o acesso recém-criado: só vale se o token recusado é o atual.
+    // O evento leva à tela de login, em vez de deixar a pessoa numa tela em
+    // que nada funciona.
+    if (sentToken) invalidatePromotorSession(sentToken);
+    else if (!localStorage.getItem('promotor_token')) window.dispatchEvent(new CustomEvent(PROMOTOR_AUTH_INVALID_EVENT));
+    return;
+  }
   const now = Date.now();
   if (now - lastAuthEventAt < AUTH_EVENT_COOLDOWN_MS) return;
   lastAuthEventAt = now;
@@ -246,13 +247,7 @@ const notifyAuthInvalid = (endpoint?: string) => {
   // Scoped sessions (promotor/agency/supermarket) handle their own redirects.
   const isMainAuth =
     !endpoint ||
-    (!endpoint.startsWith('/api/access-control/') &&
-      !endpoint.startsWith('/api/promotor') &&
-      !endpoint.startsWith('/api/stock-count/route/') &&
-      !endpoint.startsWith('/api/stock-count/execute') &&
-      !endpoint.startsWith('/api/stock-count/postpone') &&
-      !endpoint.startsWith('/api/stock-count/justify') &&
-      !endpoint.includes('/merch/promotor/'));
+    !endpoint.startsWith('/api/access-control/');
   if (isMainAuth) {
     window.dispatchEvent(new CustomEvent(AUTH_INVALID_EVENT));
   }
@@ -331,7 +326,7 @@ export const api = async <T>(endpoint: string, options: ApiOptions = {}): Promis
 
         if (!response.ok) {
           if (response.status === 401 && auth) {
-            notifyAuthInvalid(normalizedEndpoint);
+            notifyAuthInvalid(normalizedEndpoint, headers['Authorization']?.replace(/^Bearer /, ''));
           }
 
           if (endpointResilience && (response.status >= 500 || (method === 'GET' && response.status === 404))) {
@@ -396,7 +391,7 @@ export const api = async <T>(endpoint: string, options: ApiOptions = {}): Promis
 
         // Wi-Fi com portal ou site fora do proxy respondem HTML com status 200.
         // Não é a API: contar como sucesso apagaria da fila um check-in não enviado.
-        if (isPromotorEndpoint(normalizedEndpoint) && /^s*<(!doctype|html)/i.test(rawText)) {
+        if (isPromotorEndpoint(normalizedEndpoint) && /^\s*<(!doctype|html)/i.test(rawText)) {
           throw new Error('Sem conexão com o servidor');
         }
 
@@ -404,7 +399,7 @@ export const api = async <T>(endpoint: string, options: ApiOptions = {}): Promis
       } catch (error: any) {
         if (typeof error?.status === 'number') {
           if (error.status === 401 && auth) {
-            notifyAuthInvalid(normalizedEndpoint);
+            notifyAuthInvalid(normalizedEndpoint, headers['Authorization']?.replace(/^Bearer /, ''));
           }
           throw error;
         }

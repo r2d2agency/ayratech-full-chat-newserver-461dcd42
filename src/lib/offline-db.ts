@@ -13,6 +13,8 @@ export interface PendingUpload {
   timestamp: number;
   token: string | null;
   accountKey?: string | null;
+  /** Colaborador que gravou o item. */
+  employeeId?: string | null;
   status: 'pending' | 'uploading' | 'failed';
   error?: string;
   // Conta quantas vezes o envio já foi tentado e falhou. Sem isso, uma foto
@@ -41,6 +43,8 @@ export interface PendingApiCall {
   retryAt?: number;
   idempotencyKey?: string;
   accountKey?: string | null;
+  /** Colaborador que gravou o item. */
+  employeeId?: string | null;
   // If this API call depends on uploads, store the localIds of those uploads.
   dependsOnUploadIds?: string[];
   /** @deprecated Registros antigos guardavam apenas uma dependência. Mantido para leitura retrocompatível. */
