@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { daysSince, updateAge, hasNewerBuild } from '../src/lib/app-update-age.ts';
+import { daysSince, updateAge, hasNewerBuild, needsAppUpdate } from '../src/lib/app-update-age.ts';
 
 // 10/12/2026 10:00 em São Paulo (UTC-3)
 const now = Date.parse('2026-12-10T13:00:00Z');
@@ -26,4 +26,16 @@ test('só avisa quando a publicada é mais nova que a que está rodando', () => 
   assert.equal(hasNewerBuild(running, running + 10 * 60_000), true);
   assert.equal(hasNewerBuild(running, running - 10 * 60_000), false);
   assert.equal(hasNewerBuild(running, null), false);
+});
+
+test('publicação só do painel não pede atualização ao promotor', () => {
+  const ms = Date.parse('2026-12-09T12:00:00Z');
+  const later = ms + 60 * 60_000;
+  assert.equal(needsAppUpdate({ ms, promoterHash: 'a1' }, { ms: later, promoterHash: 'a1' }), false);
+  assert.equal(needsAppUpdate({ ms, promoterHash: 'a1' }, { ms: later, promoterHash: 'b2' }), true);
+  assert.equal(needsAppUpdate({ ms: later, promoterHash: 'b2' }, { ms, promoterHash: 'a1' }), false);
+  // App ou servidor ainda sem a impressão digital: vale a data, como antes.
+  assert.equal(needsAppUpdate({ ms }, { ms: later, promoterHash: 'b2' }), true);
+  assert.equal(needsAppUpdate({ ms, promoterHash: 'a1' }, { ms: later }), true);
+  assert.equal(needsAppUpdate({ ms, promoterHash: 'a1' }, { ms: null }), false);
 });

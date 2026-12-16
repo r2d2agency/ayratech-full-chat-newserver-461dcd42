@@ -13,11 +13,12 @@ import {
   confirmsPunch, countByVersion, deviceLabel, deviceStatus, deviceSystem, NO_VERSION, versionKey,
   type AppDevice, type DeviceStatus,
 } from "@/lib/app-device-status";
-import { loadAppVersion } from "@/lib/app-version";
+import type { BuildInfo } from "@/lib/app-update-age";
+import { loadAppVersion, publishedBuild } from "@/lib/app-version";
 import { cn } from "@/lib/utils";
 
 const STATUS: Record<DeviceStatus, { label: string; hint: string; badge: string; number: string; bar: string }> = {
-  updated: { label: "Atualizado", hint: "Na versão publicada", badge: "bg-green-500/10 text-green-700 border-green-300 dark:text-green-300", number: "text-green-600", bar: "bg-green-600" },
+  updated: { label: "Atualizado", hint: "Nada a atualizar no app", badge: "bg-green-500/10 text-green-700 border-green-300 dark:text-green-300", number: "text-green-600", bar: "bg-green-600" },
   outdated: { label: "Desatualizado", hint: "Falta atualizar", badge: "bg-amber-500/10 text-amber-700 border-amber-300 dark:text-amber-300", number: "text-amber-600", bar: "bg-amber-500" },
   unknown: { label: "Versão antiga", hint: "O app ainda não informa a versão", badge: "bg-red-500/10 text-red-700 border-red-300 dark:text-red-300", number: "text-red-600", bar: "bg-red-600" },
   unused: { label: "Sem uso registrado", hint: "Não abriu o app recentemente", badge: "bg-muted text-muted-foreground", number: "text-muted-foreground", bar: "bg-muted-foreground" },
@@ -32,23 +33,22 @@ interface Props { people?: any[]; isLoading: boolean; onShowLogs: (search: strin
 
 export function AppVersionsPanel({ people = [], isLoading, onShowLogs }: Props) {
   const { toast } = useToast();
-  const [published, setPublished] = useState<string | null>(null);
+  const [published, setPublished] = useState<BuildInfo>({ ms: null });
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [allVersions, setAllVersions] = useState(false);
   const [search, setSearch] = useState("");
 
-  // O painel e o app saem da mesma publicação: a versão do servidor vale para os dois.
-  useEffect(() => { void loadAppVersion().then((v) => setPublished(v?.buildTime || null)); }, []);
-  const publishedMs = published ? Date.parse(published) : null;
+  // Publicação que só mexe no painel não deixa o aparelho desatualizado.
+  useEffect(() => { void loadAppVersion().then((v) => { if (v) setPublished(publishedBuild(v)); }); }, []);
 
   const rows = useMemo(() => people
     .map((person) => {
       const devices: AppDevice[] = person.devices || [];
-      return { person, devices, status: deviceStatus(devices[0], publishedMs) };
+      return { person, devices, status: deviceStatus(devices[0], published) };
     })
     .sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status)
       || String(a.person.employee_name).localeCompare(String(b.person.employee_name), "pt-BR")),
-  [people, publishedMs]);
+  [people, published]);
 
   const term = search.trim().toLowerCase();
   // Cada resumo ignora o próprio filtro, para continuar mostrando as outras opções.
@@ -69,9 +69,9 @@ export function AppVersionsPanel({ people = [], isLoading, onShowLogs }: Props) 
   const count = (s: DeviceStatus) => byStatus.filter((r) => r.status === s).length;
 
   const inUse = matching("version").flatMap((r) => r.devices.slice(0, 1));
-  const versions = countByVersion(inUse, publishedMs);
+  const versions = countByVersion(inUse, published);
   const biggest = Math.max(1, ...versions.map((v) => v.count));
-  const updated = inUse.filter((d) => deviceStatus(d, publishedMs) === "updated").length;
+  const updated = inUse.filter((d) => deviceStatus(d, published) === "updated").length;
   const extra = rows.reduce((n, r) => n + Math.max(0, r.devices.length - 1), 0);
   const versionName = (key: string) => (key === NO_VERSION ? "Não informa a versão" : when(key));
   const shown = allVersions ? versions : versions.filter((v, i) => i < VERSIONS_SHOWN || v.key === NO_VERSION || v.key === filters.version);
@@ -90,7 +90,8 @@ export function AppVersionsPanel({ people = [], isLoading, onShowLogs }: Props) 
   return (
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground">
-        Versão publicada: <strong className="text-foreground">{published ? when(published) : "não identificada"}</strong>.
+        Última publicação: <strong className="text-foreground">{published.ms ? when(new Date(published.ms).toISOString()) : "não identificada"}</strong>.
+        {" "}Só conta como desatualizado quando mudou algo no app do promotor.
         {" "}Toque em um quadro ou em uma versão para filtrar.
       </p>
 
@@ -143,7 +144,7 @@ export function AppVersionsPanel({ people = [], isLoading, onShowLogs }: Props) 
         <CardHeader className="p-4 pb-2">
           <CardTitle className="text-base">Aparelhos por versão</CardTitle>
           <p className="text-sm text-muted-foreground">
-            {inUse.length ? `${updated} de ${inUse.length} aparelho(s) na versão publicada (${Math.round((updated / inUse.length) * 100)}%).` : "Nenhum aparelho com uso registrado neste filtro."}
+            {inUse.length ? `${updated} de ${inUse.length} aparelho(s) com o app em dia (${Math.round((updated / inUse.length) * 100)}%).` : "Nenhum aparelho com uso registrado neste filtro."}
             {" "}Conta o último aparelho usado por cada colaborador{extra > 0 ? `; há mais ${extra} aparelho(s) secundário(s), fora da conta` : ""}.
           </p>
         </CardHeader>

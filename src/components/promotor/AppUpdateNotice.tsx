@@ -3,15 +3,29 @@ import { Download, Loader2, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { db } from "@/lib/offline-db";
-import { daysSince, hasNewerBuild, updateAge } from "@/lib/app-update-age";
+import { daysSince, needsAppUpdate, updateAge } from "@/lib/app-update-age";
+import { fetchPublishedVersion, publishedBuild, runningBuild } from "@/lib/app-version";
 import { forceAppUpdate } from "@/lib/force-app-update";
 import { useToast } from "@/hooks/use-toast";
 
-// Aviso na tela inicial do promotor quando há versão nova publicada. A pessoa
+// Aviso na tela inicial do promotor quando há versão nova do app DELE publicada
+// (publicação que só mexe no painel não avisa). A pessoa
 // escolhe quando atualizar; a cor mostra há quanto tempo a versão está
 // esperando: verde (de hoje), amarela (1 a 2 dias), vermelha (3 dias ou mais).
 
-const RUNNING_BUILD_MS = Date.parse(__APP_BUILD_TIME__);
+const WAITING_KEY = "promotor_update_waiting";
+
+// Desde quando esta versão do app espera. Uma publicação do painel feita depois
+// não pode "renovar" a data e devolver o aviso ao verde.
+function waitingSince(hash: string | null | undefined, publishedMs: number): number {
+  if (!hash) return publishedMs;
+  try {
+    const saved = JSON.parse(localStorage.getItem(WAITING_KEY) || "null");
+    if (saved?.hash === hash && Number.isFinite(saved.since)) return Math.min(saved.since, publishedMs);
+    localStorage.setItem(WAITING_KEY, JSON.stringify({ hash, since: publishedMs }));
+  } catch { /* sem armazenamento: usa a data da publicação */ }
+  return publishedMs;
+}
 
 const STYLES = {
   today: "border-green-400 bg-green-50 text-green-900 dark:border-green-700 dark:bg-green-950 dark:text-green-50",
@@ -32,13 +46,10 @@ export function AppUpdateNotice() {
 
   const check = useCallback(async () => {
     if (!navigator.onLine) return;
-    try {
-      const res = await fetch(`/version.json?t=${Date.now()}`, { cache: "no-store" });
-      if (!res.ok) return;
-      const data = await res.json();
-      const ms = Number(data?.timestamp) || Date.parse(data?.buildTime);
-      setPublishedMs(Number.isFinite(ms) ? ms : null);
-    } catch { /* sem rede: confere de novo depois */ }
+    const version = await fetchPublishedVersion();
+    if (!version) return; // sem rede: confere de novo depois
+    const published = publishedBuild(version);
+    setPublishedMs(needsAppUpdate(runningBuild, published) ? waitingSince(published.promoterHash, published.ms!) : null);
   }, []);
 
   useEffect(() => {
@@ -54,7 +65,7 @@ export function AppUpdateNotice() {
     };
   }, [check]);
 
-  if (!publishedMs || !hasNewerBuild(RUNNING_BUILD_MS, publishedMs)) return null;
+  if (!publishedMs) return null;
 
   const age = updateAge(publishedMs);
   const days = daysSince(publishedMs);

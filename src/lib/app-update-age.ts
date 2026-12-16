@@ -26,3 +26,15 @@ export function hasNewerBuild(runningMs: number, publishedMs: number | null | un
   // Folga de 1 minuto: a mesma build pode gravar horários um pouco diferentes.
   return publishedMs - runningMs > 60_000;
 }
+
+export interface BuildInfo { ms: number | null | undefined; promoterHash?: string | null }
+
+/**
+ * O app do promotor precisa atualizar? Só quando a publicação é mais nova E mudou
+ * algo do app dele: publicar mudanças do painel não gera aviso. Sem a impressão
+ * digital de um dos lados (versões antigas), vale só a data.
+ */
+export function needsAppUpdate(running: BuildInfo, published: BuildInfo): boolean {
+  if (!hasNewerBuild(Number(running.ms ?? NaN), published.ms)) return false;
+  return !running.promoterHash || !published.promoterHash || running.promoterHash !== published.promoterHash;
+}

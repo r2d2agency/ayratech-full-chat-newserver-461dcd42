@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react-swc";
 import path from "path";
 import { VitePWA } from "vite-plugin-pwa";
 import { readFileSync } from "node:fs";
+import { PROMOTER_HASH_PLACEHOLDER, promoterVersionPlugin } from "./scripts/promoter-version.mjs";
 
 // Hora da build gravada no app (o prebuild gera public/version.json antes).
 // O aviso de atualização compara com o version.json publicado no servidor.
@@ -17,6 +18,7 @@ const buildTime = (() => {
 export default defineConfig(() => ({
   define: {
     __APP_BUILD_TIME__: JSON.stringify(buildTime),
+    __PROMOTER_APP_HASH__: JSON.stringify(PROMOTER_HASH_PLACEHOLDER),
   },
   server: {
     host: "::",
@@ -24,6 +26,7 @@ export default defineConfig(() => ({
   },
   plugins: [
     react(),
+    promoterVersionPlugin(__dirname),
     VitePWA({
       registerType: "prompt",
       includeAssets: ["favicon.ico", "apple-touch-icon.png", "masked-icon.svg"],

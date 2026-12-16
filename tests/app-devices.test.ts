@@ -6,10 +6,10 @@ const published = Date.parse('2026-12-16T12:00:00Z');
 const device = (build_time: string | null) => ({ build_time, last_seen: '2026-12-16T13:00:00Z' });
 
 test('situação do aparelho', () => {
-  assert.equal(deviceStatus(device('2026-12-16T12:00:00Z'), published), 'updated');
-  assert.equal(deviceStatus(device('2026-12-10T12:00:00Z'), published), 'outdated');
-  assert.equal(deviceStatus(device(null), published), 'unknown');
-  assert.equal(deviceStatus(undefined, published), 'unused');
+  assert.equal(deviceStatus(device('2026-12-16T12:00:00Z'), { ms: published }), 'updated');
+  assert.equal(deviceStatus(device('2026-12-10T12:00:00Z'), { ms: published }), 'outdated');
+  assert.equal(deviceStatus(device(null), { ms: published }), 'unknown');
+  assert.equal(deviceStatus(undefined, { ms: published }), 'unused');
 });
 
 test('confirmação do ponto só é garantida com versão conhecida', () => {
@@ -26,7 +26,7 @@ test('nome do aparelho', () => {
 
 test('aparelhos por versão: mais nova primeiro, sem versão por último', () => {
   const list = [null, '2026-12-10T12:00:00Z', '2026-12-16T12:00:00Z', '2026-12-16T12:00:00.000Z', '2026-12-12T12:00:00Z', null, null].map(device);
-  assert.deepEqual(countByVersion(list, published).map((v) => [v.key, v.count, v.status]), [
+  assert.deepEqual(countByVersion(list, { ms: published }).map((v) => [v.key, v.count, v.status]), [
     ['2026-12-16T12:00:00.000Z', 2, 'updated'],
     ['2026-12-12T12:00:00.000Z', 1, 'outdated'],
     ['2026-12-10T12:00:00.000Z', 1, 'outdated'],

@@ -1,3 +1,5 @@
+import type { BuildInfo } from "./app-update-age";
+
 export interface AppVersion {
   version: string;
   commit: string;
@@ -8,21 +10,32 @@ export interface AppVersion {
   web?: string;
   promoter?: string;
   timestamp?: number;
+  /** Muda só quando o app do promotor muda (scripts/promoter-version.mjs). */
+  promoterHash?: string;
 }
+
+/** Busca a versão publicada, sem cache. null = sem rede ou resposta inválida. */
+export async function fetchPublishedVersion(): Promise<AppVersion | null> {
+  try {
+    const response = await fetch(`/version.json?t=${Date.now()}`, { cache: "no-store" });
+    return response.ok ? await response.json() as AppVersion : null;
+  } catch {
+    return null;
+  }
+}
+
+export const publishedBuild = (v: AppVersion): BuildInfo =>
+  ({ ms: Number(v.timestamp) || Date.parse(v.buildTime), promoterHash: v.promoterHash });
+
+export const runningBuild: BuildInfo = { ms: Date.parse(__APP_BUILD_TIME__), promoterHash: __PROMOTER_APP_HASH__ };
 
 let cachedVersion: AppVersion | null = null;
 
 export async function loadAppVersion(): Promise<AppVersion | null> {
   if (cachedVersion) return cachedVersion;
 
-  try {
-    const response = await fetch(`/version.json?t=${Date.now()}`, { cache: "no-store" });
-    if (!response.ok) return null;
-    cachedVersion = await response.json() as AppVersion;
-    return cachedVersion;
-  } catch {
-    return null;
-  }
+  cachedVersion = await fetchPublishedVersion();
+  return cachedVersion;
 }
 
 /** Versão em uso neste aparelho (a do servidor pode ser mais nova). */

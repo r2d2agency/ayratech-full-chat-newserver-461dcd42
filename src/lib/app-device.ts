@@ -31,6 +31,7 @@ export async function reportAppVersion(): Promise<void> {
       body: {
         device_id: deviceId(),
         build_time: __APP_BUILD_TIME__,
+        app_hash: __PROMOTER_APP_HASH__,
         installed: window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone === true,
       },
     });

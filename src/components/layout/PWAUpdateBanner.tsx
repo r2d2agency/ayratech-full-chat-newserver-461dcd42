@@ -5,6 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { cn } from "@/lib/utils";
 import { db } from "@/lib/offline-db";
+import { needsAppUpdate } from "@/lib/app-update-age";
+import { fetchPublishedVersion, publishedBuild, runningBuild } from "@/lib/app-version";
 
 const isInIframe = (() => {
   try {
@@ -87,9 +89,14 @@ export function PWAUpdateBanner() {
 
     // iOS/Safari verifica o worker principalmente ao voltar ao primeiro plano.
     const refreshServiceWorker = () => {
-      void navigator.serviceWorker?.getRegistration().then((registration) => {
+      void navigator.serviceWorker?.getRegistration().then(async (registration) => {
+        // Promotor: não baixa de novo o app (9 MB) se só o painel mudou.
+        if (window.location.pathname.startsWith("/promotor")) {
+          const version = await fetchPublishedVersion();
+          if (!version || !needsAppUpdate(runningBuild, publishedBuild(version))) return;
+        }
         void registration?.update();
-      });
+      }).catch(() => undefined);
       void checkVersion();
     };
     window.addEventListener("focus", refreshServiceWorker);

@@ -1,6 +1,6 @@
-import { hasNewerBuild } from './app-update-age.ts';
+import { needsAppUpdate, type BuildInfo } from './app-update-age.ts';
 
-export interface AppDevice { build_time: string | null; installed?: boolean | null; user_agent?: string | null; last_seen: string }
+export interface AppDevice { build_time: string | null; app_hash?: string | null; installed?: boolean | null; user_agent?: string | null; last_seen: string }
 
 export type DeviceStatus = 'updated' | 'outdated' | 'unknown' | 'unused';
 
@@ -11,10 +11,10 @@ const PUNCH_CONFIRM_SINCE = Date.parse('2026-12-04T06:01:15Z');
  * Situação do aparelho em relação à versão publicada. `unknown`: foi usado, mas
  * o app é antigo demais para informar a versão. `unused`: nenhum uso recente.
  */
-export function deviceStatus(device: AppDevice | null | undefined, publishedMs: number | null): DeviceStatus {
+export function deviceStatus(device: AppDevice | null | undefined, published: BuildInfo): DeviceStatus {
   if (!device) return 'unused';
   if (!device.build_time) return 'unknown';
-  return hasNewerBuild(Date.parse(device.build_time), publishedMs) ? 'outdated' : 'updated';
+  return needsAppUpdate({ ms: Date.parse(device.build_time), promoterHash: device.app_hash }, published) ? 'outdated' : 'updated';
 }
 
 export function confirmsPunch(device: AppDevice | null | undefined): boolean {
@@ -45,11 +45,11 @@ export const versionKey = (device: AppDevice): string =>
 export interface VersionCount { key: string; count: number; status: DeviceStatus }
 
 /** Quantos aparelhos há em cada versão, da mais nova para a mais antiga. */
-export function countByVersion(devices: AppDevice[], publishedMs: number | null): VersionCount[] {
+export function countByVersion(devices: AppDevice[], published: BuildInfo): VersionCount[] {
   const groups = new Map<string, VersionCount>();
   for (const device of devices) {
     const key = versionKey(device);
-    const group = groups.get(key) || { key, count: 0, status: deviceStatus(device, publishedMs) };
+    const group = groups.get(key) || { key, count: 0, status: deviceStatus(device, published) };
     group.count++;
     groups.set(key, group);
   }
