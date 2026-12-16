@@ -24,6 +24,7 @@ import {
 } from '../lib/punch-on-checkin-config.js';
 import { ensureRouteExecutorColumn, routeExecutorReady, routeExecutor, canWorkRoute, routeIsMine, openTeammateVisits } from '../lib/route-executor.js';
 import { once } from '../lib/once.js';
+import { withPunchLock } from '../lib/punch-write.js';
 
 
 const router = express.Router();
@@ -5338,14 +5339,16 @@ router.post('/promotor/routes/:id/checkin', promotorAuth, async (req, res) => {
         const empRes = await query(`SELECT employment_type FROM employees WHERE id=$1`, [req.employeeId]);
         const employmentType = String(empRes.rows[0]?.employment_type || 'clt').trim().toLowerCase();
         if (!['pj', 'freelance', 'freelancer'].includes(employmentType)) {
-          const existing = await query(
-            `SELECT id FROM time_punches WHERE employee_id=$1 AND punch_type='entrada'
-               AND (punched_at AT TIME ZONE 'America/Sao_Paulo')::date = (COALESCE($2::timestamptz, NOW()) AT TIME ZONE 'America/Sao_Paulo')::date
-             LIMIT 1`,
-            [req.employeeId, offlineAt]
-          );
-          if (!existing.rows.length) {
-            const punchRes = await query(
+          // Travado por pessoa: check-ins reenviados ao mesmo tempo geram uma entrada só.
+          autoPunch = await withPunchLock(req.employeeId, async (client) => {
+            const existing = await client.query(
+              `SELECT id FROM time_punches WHERE employee_id=$1 AND punch_type='entrada'
+                 AND (punched_at AT TIME ZONE 'America/Sao_Paulo')::date = (COALESCE($2::timestamptz, NOW()) AT TIME ZONE 'America/Sao_Paulo')::date
+               LIMIT 1`,
+              [req.employeeId, offlineAt]
+            );
+            if (existing.rows.length) return null;
+            const punchRes = await client.query(
               `INSERT INTO time_punches (organization_id, employee_id, punch_type, punched_at, latitude, longitude,
                  pdv_id, geo_status, device_info, ip_address, sync_status, source, justification)
                VALUES ($1,$2,'entrada',COALESCE($9::timestamptz, NOW()),$3,$4,$5,'dentro_area',$6,$7,'synced','checkin',$8)
@@ -5354,8 +5357,8 @@ router.post('/promotor/routes/:id/checkin', promotorAuth, async (req, res) => {
                pdvId, device || req.headers['user-agent'] || null, req.ip || null,
                'Entrada automática pelo check-in (foto da fachada)', offlineAt]
             );
-            autoPunch = punchRes.rows[0] || null;
-          }
+            return punchRes.rows[0] || null;
+          });
         }
       }
     } catch (punchErr) {

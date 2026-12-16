@@ -20,6 +20,7 @@ import {
 import { resolveDaySchedule } from '../lib/work-schedule.js';
 import { vacationStatusFor } from '../lib/vacation-status.js';
 import { listAppDevices } from '../lib/app-devices.js';
+import { listDuplicates, removeDuplicates, restoreBatch } from '../lib/punch-duplicates.js';
 
 
 const router = express.Router();
@@ -2199,6 +2200,66 @@ router.get('/ponto/log', async (req, res) => {
   } catch (err) {
     logError('rh.ponto.log', err);
     res.status(500).json({ error: 'Erro ao carregar o log do ponto' });
+  }
+});
+
+// ===== PONTOS REPETIDOS =====
+// O mesmo ponto gravado várias vezes (reenvios com o servidor lento). O RH vê a
+// lista, confirma a retirada e pode desfazer.
+const MAX_DUPLICATE_DAYS = 62;
+function duplicatePeriodError(start, end) {
+  if (!isValidCivilDate(start) || !isValidCivilDate(end) || start > end) return 'Informe um período válido';
+  if ((Date.parse(end) - Date.parse(start)) / 86400000 > MAX_DUPLICATE_DAYS) return 'Escolha um período de até 2 meses';
+  return null;
+}
+
+router.get('/ponto/duplicados', async (req, res) => {
+  const { start, end } = req.query;
+  const invalid = duplicatePeriodError(start, end);
+  if (invalid) return res.status(400).json({ error: invalid });
+  try {
+    const orgId = await getUserOrgId(req.userId);
+    if (!orgId) return res.status(400).json({ error: 'Organização não encontrada' });
+    await ensureCartaoSchema();
+    await ensurePunchAdjustmentCols();
+    res.json(await listDuplicates(orgId, start, end));
+  } catch (err) {
+    logError('rh.ponto.duplicados', err);
+    res.status(500).json({ error: 'Erro ao procurar pontos repetidos' });
+  }
+});
+
+router.post('/ponto/duplicados/remover', async (req, res) => {
+  const { start, end, ids } = req.body || {};
+  const invalid = duplicatePeriodError(start, end);
+  if (invalid) return res.status(400).json({ error: invalid });
+  if (!Array.isArray(ids) || !ids.length) return res.status(400).json({ error: 'Selecione os pontos repetidos' });
+  try {
+    const orgId = await getUserOrgId(req.userId);
+    if (!orgId) return res.status(400).json({ error: 'Organização não encontrada' });
+    await ensureCartaoSchema();
+    await ensurePunchAdjustmentCols();
+    const result = await removeDuplicates({ orgId, start, end, ids, userId: req.userId });
+    logInfo('rh.ponto.duplicados_removidos', { organization_id: orgId, ...result });
+    res.json(result);
+  } catch (err) {
+    logError('rh.ponto.duplicados.remover', err);
+    res.status(500).json({ error: 'Erro ao retirar os pontos repetidos. Nada foi alterado.' });
+  }
+});
+
+router.post('/ponto/duplicados/desfazer', async (req, res) => {
+  const batchId = String(req.body?.batch_id || '');
+  if (!/^[0-9a-f-]{36}$/i.test(batchId)) return res.status(400).json({ error: 'Limpeza não identificada' });
+  try {
+    const orgId = await getUserOrgId(req.userId);
+    if (!orgId) return res.status(400).json({ error: 'Organização não encontrada' });
+    const result = await restoreBatch({ orgId, batchId, userId: req.userId });
+    if (!result.restored) return res.status(404).json({ error: 'Esta limpeza já foi desfeita' });
+    res.json(result);
+  } catch (err) {
+    logError('rh.ponto.duplicados.desfazer', err);
+    res.status(500).json({ error: 'Erro ao desfazer a limpeza. Nada foi alterado.' });
   }
 });
 

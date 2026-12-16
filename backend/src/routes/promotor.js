@@ -17,6 +17,7 @@ import { readCheckinWindowConfig } from '../lib/checkin-window-config.js';
 import { resolveOfflineInstant } from '../lib/offline-instant.js';
 import { canWorkRoute, ensureRouteExecutorColumn, routeExecutor, workedOnRoute } from '../lib/route-executor.js';
 import { once } from '../lib/once.js';
+import { recordPunchOnce } from '../lib/punch-write.js';
 import { noteDeviceSeen, parseDeviceReport, saveDeviceReport } from '../lib/app-devices.js';
 
 const router = express.Router();
@@ -781,6 +782,7 @@ router.get('/home', authenticatePromotor, async (req, res) => {
 // PROMOTOR: BATER PONTO
 // =============================================
 router.post('/punch', authenticatePromotor, async (req, res) => {
+  const arrivedAt = Date.now();
   try {
     // Parse seguro de coluna JSONB que pode chegar como string.
     const safeParseObj = (raw) => {
@@ -1297,7 +1299,9 @@ router.post('/punch', authenticatePromotor, async (req, res) => {
 
     // CRITICAL FIX: Explicitly force America/Sao_Paulo session and fetch DB NOW()
     await query("SET timezone = 'America/Sao_Paulo'");
-    const nowBrResult = await query("SELECT NOW() as now_br");
+    // Vale a hora em que o pedido chegou, não a de agora: com o servidor lento, a
+    // diferença já foi de minutos.
+    const nowBrResult = await query("SELECT NOW() - $1 * INTERVAL '1 millisecond' as now_br", [Date.now() - arrivedAt]);
     const nowBr = nowBrResult.rows[0].now_br;
 
     // Use Brazil/Sao Paulo timezone for "now"
@@ -1319,27 +1323,8 @@ router.post('/punch', authenticatePromotor, async (req, res) => {
       } catch (e) {}
     }
 
-    // Prevent duplicate punch of same type within last 15 seconds
-    try {
-      const recent = await query(
-        `SELECT * FROM time_punches WHERE employee_id = $1 AND punch_type = $2 AND punched_at >= (NOW() - INTERVAL '15 seconds') ORDER BY punched_at DESC LIMIT 1`,
-        [req.employeeId, punch_type]
-      );
-      if (recent.rows.length > 0) {
-        return res.json({ ...recent.rows[0], is_late: lateMinutes > 0, late_minutes: lateMinutes, schedule: { start: scheduleStart, end: scheduleEnd }, schedule_source: scheduleSource, duplicate: true });
-      }
-    } catch (e) {}
-
-    if (geo_status === 'fora_area' || geo_status === 'excecao') {
-      try {
-        await query(
-          `INSERT INTO time_alerts (organization_id, employee_id, alert_type, alert_date, description) VALUES ($1,$2,'fora_pdv',$3,$4)`,
-          [req.organizationId, req.employeeId, new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(offlineAt || new Date()), `Ponto registrado ${Math.round(distance)}m do PDV (${geo_status})`]
-        );
-      } catch (e) {}
-    }
-
-    const result = await query(
+    // Reenvios do mesmo ponto, mesmo simultâneos, gravam um registro só.
+    const { punch: saved, duplicate } = await recordPunchOnce({ employeeId: req.employeeId, punchType: punch_type, punchedAt }, async (client) => (await client.query(
       `INSERT INTO time_punches (
         organization_id, employee_id, punch_type, punched_at, latitude, longitude, accuracy_meters,
         pdv_id, distance_from_pdv, geo_status, device_info, ip_address, is_offline,
@@ -1350,10 +1335,20 @@ router.post('/punch', authenticatePromotor, async (req, res) => {
         latitude, longitude, accuracy_meters, pdv_id || null, distance, geo_status,
         req.headers['user-agent'], req.ip, is_offline || false, offline_local_time || null,
         'synced', justification || null]
-    );
+    )).rows[0]);
+
+    if (!duplicate && (geo_status === 'fora_area' || geo_status === 'excecao')) {
+      try {
+        await query(
+          `INSERT INTO time_alerts (organization_id, employee_id, alert_type, alert_date, description) VALUES ($1,$2,'fora_pdv',$3,$4)`,
+          [req.organizationId, req.employeeId, new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(offlineAt || new Date()), `Ponto registrado ${Math.round(distance)}m do PDV (${geo_status})`]
+        );
+      } catch (e) {}
+    }
 
     res.json({
-      ...result.rows[0],
+      ...saved,
+      ...(duplicate ? { duplicate: true } : {}),
       is_late: lateMinutes > 0,
       late_minutes: lateMinutes,
       schedule: { start: scheduleStart, end: scheduleEnd },
@@ -1906,14 +1901,15 @@ router.post('/sync', authenticatePromotor, async (req, res) => {
     for (const ev of (events || [])) {
       try {
         if (ev.action_type === 'time_punch') {
-          const punch = await query(
+          const at = ev.payload.offline_local_time || ev.local_timestamp;
+          const { punch } = await recordPunchOnce({ employeeId: req.employeeId, punchType: ev.payload.punch_type, punchedAt: at }, async (client) => (await client.query(
             `INSERT INTO time_punches (organization_id, employee_id, punch_type, punched_at, latitude, longitude, accuracy_meters, pdv_id, is_offline, offline_local_time, sync_status, device_info, ip_address)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,true,$9,'synced',$10,$11) RETURNING id`,
-            [req.organizationId, req.employeeId, ev.payload.punch_type, ev.payload.offline_local_time || ev.local_timestamp,
+            [req.organizationId, req.employeeId, ev.payload.punch_type, at,
               ev.payload.latitude, ev.payload.longitude, ev.payload.accuracy_meters, ev.payload.pdv_id,
               ev.local_timestamp, req.headers['user-agent'], req.ip]
-          );
-          results.push({ local_id: ev.local_id, server_id: punch.rows[0].id, status: 'synced' });
+          )).rows[0]);
+          results.push({ local_id: ev.local_id, server_id: punch.id, status: 'synced' });
         } else if (ev.action_type === 'confirm_receipt') {
           await query(`UPDATE rh_document_deliveries SET status = 'confirmado', confirmed_at = NOW() WHERE id = $1`, [ev.payload.delivery_id]);
           results.push({ local_id: ev.local_id, status: 'synced' });

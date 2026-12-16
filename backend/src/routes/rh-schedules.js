@@ -2,6 +2,7 @@
 import express from 'express';
 import crypto from 'crypto';
 import { query } from '../db.js';
+import { recordPunchOnce } from '../lib/punch-write.js';
 import { authenticate } from '../middleware/auth.js';
 import { logError } from '../logger.js';
 
@@ -444,7 +445,7 @@ router.post('/totem/punch', totemAuth, async (req, res) => {
       type = order[(idx + 1) % order.length];
     }
 
-    const r = await query(
+    const { punch } = await recordPunchOnce({ employeeId: employee_id, punchType: type, punchedAt: new Date() }, async (client) => (await client.query(
       `INSERT INTO time_punches
         (organization_id, employee_id, punch_type, punched_at, latitude, longitude, pdv_id,
          geo_status, device_info, sync_status)
@@ -452,8 +453,8 @@ router.post('/totem/punch', totemAuth, async (req, res) => {
       [req.totem.organization_id, employee_id, type,
        latitude || null, longitude || null, req.totem.pdv_id || null,
        JSON.stringify({ totem: req.totem.name, face_score: face_match_score })]
-    );
-    res.json({ success: true, punch: r.rows[0] });
+    )).rows[0]);
+    res.json({ success: true, punch });
   } catch (err) { logError('rh.totem.punch', err); res.status(500).json({ error: err.message }); }
 });
 
