@@ -1,24 +1,31 @@
 import { useEffect, useMemo, useState } from "react";
 import { format } from "date-fns";
 import { ptBR } from "date-fns/locale";
-import { Activity, Copy, Loader2, Search } from "lucide-react";
+import { Activity, Copy, Loader2, Search, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
-import { confirmsPunch, deviceLabel, deviceStatus, type AppDevice, type DeviceStatus } from "@/lib/app-device-status";
+import {
+  confirmsPunch, countByVersion, deviceLabel, deviceStatus, deviceSystem, NO_VERSION, versionKey,
+  type AppDevice, type DeviceStatus,
+} from "@/lib/app-device-status";
 import { loadAppVersion } from "@/lib/app-version";
 import { cn } from "@/lib/utils";
 
-const STATUS: Record<DeviceStatus, { label: string; hint: string; badge: string; number: string }> = {
-  updated: { label: "Atualizado", hint: "Na versão publicada", badge: "bg-green-500/10 text-green-700 border-green-300 dark:text-green-300", number: "text-green-600" },
-  outdated: { label: "Desatualizado", hint: "Falta atualizar", badge: "bg-amber-500/10 text-amber-700 border-amber-300 dark:text-amber-300", number: "text-amber-600" },
-  unknown: { label: "Versão antiga", hint: "O app ainda não informa a versão", badge: "bg-red-500/10 text-red-700 border-red-300 dark:text-red-300", number: "text-red-600" },
-  unused: { label: "Sem uso registrado", hint: "Não abriu o app recentemente", badge: "bg-muted text-muted-foreground", number: "text-muted-foreground" },
+const STATUS: Record<DeviceStatus, { label: string; hint: string; badge: string; number: string; bar: string }> = {
+  updated: { label: "Atualizado", hint: "Na versão publicada", badge: "bg-green-500/10 text-green-700 border-green-300 dark:text-green-300", number: "text-green-600", bar: "bg-green-600" },
+  outdated: { label: "Desatualizado", hint: "Falta atualizar", badge: "bg-amber-500/10 text-amber-700 border-amber-300 dark:text-amber-300", number: "text-amber-600", bar: "bg-amber-500" },
+  unknown: { label: "Versão antiga", hint: "O app ainda não informa a versão", badge: "bg-red-500/10 text-red-700 border-red-300 dark:text-red-300", number: "text-red-600", bar: "bg-red-600" },
+  unused: { label: "Sem uso registrado", hint: "Não abriu o app recentemente", badge: "bg-muted text-muted-foreground", number: "text-muted-foreground", bar: "bg-muted-foreground" },
 };
 const ORDER: DeviceStatus[] = ["unknown", "outdated", "updated", "unused"];
+const VERSIONS_SHOWN = 6;
+const NO_FILTERS = { status: "all", version: "all", system: "all", punch: "all" };
+type Filters = typeof NO_FILTERS;
 const when = (value: string) => format(new Date(value), "dd/MM/yy HH:mm", { locale: ptBR });
 
 interface Props { people?: any[]; isLoading: boolean; onShowLogs: (search: string) => void }
@@ -26,7 +33,8 @@ interface Props { people?: any[]; isLoading: boolean; onShowLogs: (search: strin
 export function AppVersionsPanel({ people = [], isLoading, onShowLogs }: Props) {
   const { toast } = useToast();
   const [published, setPublished] = useState<string | null>(null);
-  const [filter, setFilter] = useState<DeviceStatus | null>(null);
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const [allVersions, setAllVersions] = useState(false);
   const [search, setSearch] = useState("");
 
   // O painel e o app saem da mesma publicação: a versão do servidor vale para os dois.
@@ -43,9 +51,30 @@ export function AppVersionsPanel({ people = [], isLoading, onShowLogs }: Props) 
   [people, publishedMs]);
 
   const term = search.trim().toLowerCase();
-  const visible = rows.filter((r) => (!filter || r.status === filter)
-    && (!term || String(r.person.employee_name || "").toLowerCase().includes(term)));
-  const count = (s: DeviceStatus) => rows.filter((r) => r.status === s).length;
+  // Cada resumo ignora o próprio filtro, para continuar mostrando as outras opções.
+  const matching = (ignore?: keyof Filters) => rows.filter(({ person, devices: [device], status }) => {
+    const on = (key: keyof Filters) => key !== ignore && filters[key] !== "all";
+    return (!on("status") || status === filters.status)
+      && (!on("version") || (!!device && versionKey(device) === filters.version))
+      && (!on("system") || (!!device && deviceSystem(device.user_agent) === filters.system))
+      && (!on("punch") || (!!device && confirmsPunch(device) === (filters.punch === "yes")))
+      && (!term || String(person.employee_name || "").toLowerCase().includes(term));
+  });
+  const set = (key: keyof Filters, value: string) => setFilters((f) => ({ ...f, [key]: f[key] === value ? "all" : value }));
+  const pick = (key: keyof Filters, value: string) => setFilters((f) => ({ ...f, [key]: value }));
+  const filtered = !!term || Object.values(filters).some((v) => v !== "all");
+
+  const visible = matching();
+  const byStatus = matching("status");
+  const count = (s: DeviceStatus) => byStatus.filter((r) => r.status === s).length;
+
+  const inUse = matching("version").flatMap((r) => r.devices.slice(0, 1));
+  const versions = countByVersion(inUse, publishedMs);
+  const biggest = Math.max(1, ...versions.map((v) => v.count));
+  const updated = inUse.filter((d) => deviceStatus(d, publishedMs) === "updated").length;
+  const extra = rows.reduce((n, r) => n + Math.max(0, r.devices.length - 1), 0);
+  const versionName = (key: string) => (key === NO_VERSION ? "Não informa a versão" : when(key));
+  const shown = allVersions ? versions : versions.filter((v, i) => i < VERSIONS_SHOWN || v.key === NO_VERSION || v.key === filters.version);
 
   const copyNames = async () => {
     try {
@@ -62,17 +91,46 @@ export function AppVersionsPanel({ people = [], isLoading, onShowLogs }: Props) 
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground">
         Versão publicada: <strong className="text-foreground">{published ? when(published) : "não identificada"}</strong>.
-        {" "}Toque em um quadro para filtrar.
+        {" "}Toque em um quadro ou em uma versão para filtrar.
       </p>
+
+      <div className="flex flex-wrap gap-2">
+        <div className="relative min-w-[200px] flex-1">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar por nome..." className="pl-9" />
+        </div>
+        <Select value={filters.system} onValueChange={(v) => pick("system", v)}>
+          <SelectTrigger className="w-[180px]" aria-label="Filtrar por aparelho"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">Todos os aparelhos</SelectItem>
+            <SelectItem value="android">Android</SelectItem>
+            <SelectItem value="ios">iPhone/iPad</SelectItem>
+            <SelectItem value="other">Computador e outros</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select value={filters.punch} onValueChange={(v) => pick("punch", v)}>
+          <SelectTrigger className="w-[240px]" aria-label="Filtrar pela confirmação do ponto"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">Confirmação do ponto: todos</SelectItem>
+            <SelectItem value="yes">Confirma antes do ponto</SelectItem>
+            <SelectItem value="no">Confirmação não garantida</SelectItem>
+          </SelectContent>
+        </Select>
+        {filtered && (
+          <Button variant="ghost" className="gap-2" onClick={() => { setFilters(NO_FILTERS); setSearch(""); }}>
+            <X className="h-4 w-4" /> Limpar filtros
+          </Button>
+        )}
+      </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {ORDER.map((s) => (
           <button
             key={s}
             type="button"
-            aria-pressed={filter === s}
-            onClick={() => setFilter(filter === s ? null : s)}
-            className={cn("rounded-lg border bg-card p-4 text-left transition-colors hover:border-primary/50", filter === s && "border-primary ring-1 ring-primary")}
+            aria-pressed={filters.status === s}
+            onClick={() => set("status", s)}
+            className={cn("rounded-lg border bg-card p-4 text-left transition-colors hover:border-primary/50", filters.status === s && "border-primary ring-1 ring-primary")}
           >
             <p className={cn("text-2xl font-bold", STATUS[s].number)}>{count(s)}</p>
             <p className="text-sm font-medium">{STATUS[s].label}</p>
@@ -81,12 +139,41 @@ export function AppVersionsPanel({ people = [], isLoading, onShowLogs }: Props) 
         ))}
       </div>
 
-      <div className="flex flex-col sm:flex-row gap-2">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar por nome..." className="pl-9" />
-        </div>
-        <Button variant="outline" className="gap-2" disabled={!visible.length} onClick={() => void copyNames()}>
+      <Card>
+        <CardHeader className="p-4 pb-2">
+          <CardTitle className="text-base">Aparelhos por versão</CardTitle>
+          <p className="text-sm text-muted-foreground">
+            {inUse.length ? `${updated} de ${inUse.length} aparelho(s) na versão publicada (${Math.round((updated / inUse.length) * 100)}%).` : "Nenhum aparelho com uso registrado neste filtro."}
+            {" "}Conta o último aparelho usado por cada colaborador{extra > 0 ? `; há mais ${extra} aparelho(s) secundário(s), fora da conta` : ""}.
+          </p>
+        </CardHeader>
+        <CardContent className="p-2 pt-0">
+          {shown.map((v) => (
+            <button
+              key={v.key}
+              type="button"
+              aria-pressed={filters.version === v.key}
+              onClick={() => set("version", v.key)}
+              title={`${versionName(v.key)}: ${v.count} aparelho(s), ${Math.round((v.count / inUse.length) * 100)}% do total. ${STATUS[v.status].label}.`}
+              className={cn("grid w-full grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1 rounded-md px-2 py-2 text-left text-sm transition-colors hover:bg-muted/50 sm:grid-cols-[170px_120px_1fr_48px]", filters.version === v.key && "bg-muted ring-1 ring-primary")}
+            >
+              <span className="font-medium">{versionName(v.key)}</span>
+              <span className="text-xs text-muted-foreground">{STATUS[v.status].label}</span>
+              <span className="h-3"><span className={cn("block h-full rounded-r", STATUS[v.status].bar)} style={{ width: `${Math.max(1, (v.count / biggest) * 100)}%` }} /></span>
+              <span className="text-right font-semibold tabular-nums">{v.count}</span>
+            </button>
+          ))}
+          {(shown.length < versions.length || (allVersions && versions.length > VERSIONS_SHOWN)) && (
+            <Button variant="ghost" size="sm" onClick={() => setAllVersions(!allVersions)}>
+              {allVersions ? "Mostrar menos" : `Mostrar todas as ${versions.length} versões`}
+            </Button>
+          )}
+        </CardContent>
+      </Card>
+
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-sm text-muted-foreground">{visible.length} de {rows.length} colaborador(es)</p>
+        <Button variant="outline" size="sm" className="gap-2" disabled={!visible.length} onClick={() => void copyNames()}>
           <Copy className="h-4 w-4" /> Copiar nomes ({visible.length})
         </Button>
       </div>
@@ -134,7 +221,7 @@ export function AppVersionsPanel({ people = [], isLoading, onShowLogs }: Props) 
                 );
               })}
               {!visible.length && (
-                <TableRow><TableCell colSpan={7} className="py-10 text-center text-muted-foreground">Ninguém nesta situação.</TableCell></TableRow>
+                <TableRow><TableCell colSpan={7} className="py-10 text-center text-muted-foreground">Ninguém com esses filtros.</TableCell></TableRow>
               )}
             </TableBody>
           </Table>

@@ -28,3 +28,31 @@ export function deviceLabel(ua: string | null | undefined): string {
   const browser = /SamsungBrowser/i.test(s) ? 'Samsung Internet' : /Edg/i.test(s) ? 'Edge' : /Firefox|FxiOS/i.test(s) ? 'Firefox' : /Chrome|CriOS/i.test(s) ? 'Chrome' : /Safari/i.test(s) ? 'Safari' : '';
   return [os, browser].filter(Boolean).join(' · ') || 'Aparelho não identificado';
 }
+
+export type DeviceSystem = 'android' | 'ios' | 'other';
+
+export function deviceSystem(ua: string | null | undefined): DeviceSystem {
+  const s = ua || '';
+  return /iPhone|iPad|iPod/i.test(s) ? 'ios' : /Android/i.test(s) ? 'android' : 'other';
+}
+
+/** Chave dos aparelhos cujo app não informa a versão. */
+export const NO_VERSION = 'sem-versao';
+
+export const versionKey = (device: AppDevice): string =>
+  device.build_time ? new Date(device.build_time).toISOString() : NO_VERSION;
+
+export interface VersionCount { key: string; count: number; status: DeviceStatus }
+
+/** Quantos aparelhos há em cada versão, da mais nova para a mais antiga. */
+export function countByVersion(devices: AppDevice[], publishedMs: number | null): VersionCount[] {
+  const groups = new Map<string, VersionCount>();
+  for (const device of devices) {
+    const key = versionKey(device);
+    const group = groups.get(key) || { key, count: 0, status: deviceStatus(device, publishedMs) };
+    group.count++;
+    groups.set(key, group);
+  }
+  return [...groups.values()].sort((a, b) =>
+    Number(a.key === NO_VERSION) - Number(b.key === NO_VERSION) || b.key.localeCompare(a.key));
+}
