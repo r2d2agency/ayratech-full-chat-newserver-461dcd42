@@ -371,6 +371,7 @@ export type CartaoPonto = {
     cpf?: string;
     position?: string;
     work_schedule?: string;
+    termination_date?: string | null; // só quando o status é desligado
   };
   period: { start: string; end: string };
   days: CartaoDay[];
@@ -481,14 +482,15 @@ export function useCartaoPontoAudit(filters?: { employee_id?: string; date?: str
 export function usePeriodClose() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (payload: { employee_id: string; reference_month: string; closed: boolean; closed_through?: string | null }) =>
-      api<{ ok: boolean; closed: boolean }>('/api/rh/ponto/cartao/period-close', {
+    mutationFn: (payload: { employee_id: string; start: string; end: string; closed: boolean }) =>
+      api<{ ok: boolean; closed: boolean; months: string[] }>('/api/rh/ponto/cartao/period-close', {
         method: 'POST',
         body: payload,
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['rh-cartao-ponto'] });
       qc.invalidateQueries({ queryKey: ['rh-cartao-ponto-active-closure'] });
+      qc.invalidateQueries({ queryKey: ['rh-period-closed'] });
     },
   });
 }
@@ -504,7 +506,19 @@ export function usePeriodCloseActive() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['rh-cartao-ponto'] });
       qc.invalidateQueries({ queryKey: ['rh-cartao-ponto-active-closure'] });
+      qc.invalidateQueries({ queryKey: ['rh-period-closed'] });
     },
+  });
+}
+
+export type ClosedPeriod = { id: string; full_name: string; status: string | null; start: string; end: string; partial: boolean };
+
+/** Pontos fechados no mês (inteiros ou parciais), incluindo desligados. */
+export function useClosedPeriods(referenceMonth: string, enabled = true) {
+  return useQuery({
+    queryKey: ['rh-period-closed', referenceMonth],
+    queryFn: () => api<ClosedPeriod[]>(`/api/rh/ponto/cartao/period-closed?reference_month=${encodeURIComponent(referenceMonth)}`),
+    enabled: enabled && /^\d{4}-(0[1-9]|1[0-2])$/.test(referenceMonth),
   });
 }
 

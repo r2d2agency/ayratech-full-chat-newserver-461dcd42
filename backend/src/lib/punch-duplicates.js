@@ -37,6 +37,7 @@ async function loadDays(run, orgId, start, end) {
             ${DAY} AS day,
             EXISTS (SELECT 1 FROM rh_period_closures c
                      WHERE c.employee_id = t.employee_id AND c.closed = true AND c.reference_month = to_char(r.day, 'YYYY-MM')
+                       AND (c.closed_from IS NULL OR r.day >= c.closed_from)
                        AND (c.closed_through IS NULL OR r.day <= c.closed_through)) AS closed
        FROM repeated r
        JOIN time_punches t ON t.employee_id = r.employee_id AND (t.punched_at AT TIME ZONE 'America/Sao_Paulo')::date = r.day

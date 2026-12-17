@@ -1,7 +1,7 @@
 import { useState, useMemo, useCallback } from "react";
 import { MainLayout } from "@/components/layout/MainLayout";
-import { useTimeRecords, useSaveTimeRecord, useEmployees, useAppPunches, useConsolidatedTimesheet, usePunchDivergences, useCreatePunch, useUpdatePunch, useDeletePunch, useCartaoPonto, useCartaoPontoUpdate, useCartaoPontoAudit, usePeriodClose, usePeriodCloseActive, usePeriodCloseActiveStatus } from "@/hooks/use-rh";
-import type { CartaoDay, CartaoPonto } from "@/hooks/use-rh";
+import { useTimeRecords, useSaveTimeRecord, useEmployees, useAppPunches, useConsolidatedTimesheet, usePunchDivergences, useCreatePunch, useUpdatePunch, useDeletePunch, useCartaoPonto, useCartaoPontoUpdate, useCartaoPontoAudit, usePeriodClose, usePeriodCloseActive, usePeriodCloseActiveStatus, useClosedPeriods } from "@/hooks/use-rh";
+import type { CartaoDay, CartaoPonto, ClosedPeriod } from "@/hooks/use-rh";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -24,6 +24,7 @@ import {
   TrendingUp, UserX, ShieldAlert, Pencil, Trash2, Wrench, Search, RotateCcw, History, Copy
 } from "lucide-react";
 import { PontoLogPanel } from "@/components/rh/PontoLogPanel";
+import { PeriodCloseDialog } from "@/components/rh/PeriodCloseDialog";
 import { PunchDuplicatesPanel } from "@/components/rh/PunchDuplicatesPanel";
 import { OvertimeRequestsPanel, useOvertimePendingCount } from "@/components/rh/OvertimeRequestsPanel";
 import { format, startOfWeek, endOfWeek, startOfMonth, endOfMonth, subDays, subMonths } from "date-fns";
@@ -255,12 +256,10 @@ export default function RHPonto() {
   const periodCloseActiveMut = usePeriodCloseActive();
   const { data: activeClosureStatuses = [], isLoading: loadingActiveClosureStatuses } =
     usePeriodCloseActiveStatus(closeActiveReferenceMonth, closeActiveDialogOpen);
-  const { data: closedTabStatuses = [], isLoading: loadingClosedTabStatuses, error: closedTabError } =
-    usePeriodCloseActiveStatus(closedTabMonth, activeTab === 'closed');
-  const closedEmployees = useMemo(
-    () => closedTabStatuses.filter((employee) => employee.closed),
-    [closedTabStatuses],
-  );
+  const { data: closedEmployees = [], isLoading: loadingClosedTabStatuses, error: closedTabError } =
+    useClosedPeriods(closedTabMonth, activeTab === 'closed');
+  const { data: cartaoPeople = [] } = useEmployees();
+  const [periodCloseOpen, setPeriodCloseOpen] = useState(false);
   const filteredActiveClosureStatuses = useMemo(() => {
     const search = closeActiveSearch.trim().toLocaleLowerCase();
     return activeClosureStatuses.filter((employee) =>
@@ -314,17 +313,21 @@ export default function RHPonto() {
     }
   };
 
-  const toggleCartaoPeriod = (closed: boolean) => {
-    // Fecha até a última data visível no filtro (ex.: 27), não necessariamente
-    // até o fim do mês. Para reabrir, basta reabrir o mês inteiro.
-    const reference_month = cartaoEndDate.slice(0, 7);
-    const closed_through = closed && cartaoEndDate.startsWith(reference_month) ? cartaoEndDate : null;
+  // Colaborador desligado entra na lista: é justamente quem precisa ser fechado.
+  const cartaoPerson = cartaoPeople.find((e: any) => e.id === cartaoEmployee);
+  const terminationDate = cartao?.employee.termination_date || null;
+  const closedMonths = [...new Set((cartao?.days || []).filter((d: CartaoDay) => d.closed).map((d: CartaoDay) => d.date.slice(0, 7)))];
+  const hasOpenDay = !cartao || cartao.days.some((d: CartaoDay) => !d.closed);
+
+  const reopenCartaoPeriod = () => {
+    const label = closedMonths.map((m) => m.split('-').reverse().join('/')).join(' e ');
+    if (!window.confirm(`Reabrir o ponto de ${cartaoPerson?.full_name || 'colaborador'} em ${label}? Todo o fechamento é desfeito, não só os dias da tela.`)) return;
+    const start = monthDateRange(closedMonths[0]).start;
+    const end = monthDateRange(closedMonths[closedMonths.length - 1]).end;
     periodCloseMut.mutate(
-      { employee_id: cartaoEmployee, reference_month, closed, closed_through },
+      { employee_id: cartaoEmployee, start, end, closed: false },
       {
-        onSuccess: () => toast({
-          title: closed ? `Ponto fechado até ${closed_through ? closed_through.split('-').reverse().join('/') : 'o fim do mês'}` : `Período ${reference_month} reaberto`,
-        }),
+        onSuccess: () => toast({ title: `Ponto reaberto: ${label}` }),
         onError: (e: any) => toast({ title: "Erro", description: e?.message, variant: "destructive" }),
       },
     );
@@ -376,7 +379,7 @@ export default function RHPonto() {
     if (!window.confirm(`Reabrir o ponto de ${employeeName} referente a ${monthLabel}?`)) return;
     setClosedEmployeeActionId(employeeId);
     periodCloseMut.mutate(
-      { employee_id: employeeId, reference_month: closedTabMonth, closed: false },
+      { employee_id: employeeId, ...monthDateRange(closedTabMonth), closed: false },
       {
         onSuccess: () => toast({ title: `Ponto de ${employeeName} reaberto`, description: `Mês ${monthLabel}` }),
         onError: (error: any) => toast({
@@ -389,10 +392,9 @@ export default function RHPonto() {
     );
   };
 
-  const downloadClosedEmployeePdf = async (employeeId: string, employeeName: string) => {
+  const downloadClosedEmployeePdf = async ({ id: employeeId, full_name: employeeName, start, end }: ClosedPeriod) => {
     setClosedEmployeeActionId(employeeId);
     try {
-      const { start, end } = monthDateRange(closedTabMonth);
       const params = new URLSearchParams({ employee_id: employeeId, start, end });
       const data = await api<CartaoPonto>(`/api/rh/ponto/cartao?${params.toString()}`);
       exportCartaoPontoPdf(data);
@@ -411,7 +413,6 @@ export default function RHPonto() {
   const downloadAllClosedPdf = async () => {
     const list = closedEmployees;
     if (!list.length || batchPdfProgress) return;
-    const { start, end } = monthDateRange(closedTabMonth);
     const cards: CartaoPonto[] = [];
     const failed: string[] = [];
     setBatchPdfProgress({ done: 0, total: list.length });
@@ -422,7 +423,7 @@ export default function RHPonto() {
         while (next < list.length) {
           const employee = list[next++];
           try {
-            const params = new URLSearchParams({ employee_id: employee.id, start, end });
+            const params = new URLSearchParams({ employee_id: employee.id, start: employee.start, end: employee.end });
             cards.push(await api<CartaoPonto>(`/api/rh/ponto/cartao?${params.toString()}`));
           } catch {
             failed.push(employee.full_name);
@@ -912,14 +913,19 @@ export default function RHPonto() {
                         return (
                           <TableRow key={employee.id}>
                             <TableCell className="font-medium">{employee.full_name}</TableCell>
-                            <TableCell><Badge variant="secondary">Fechado</Badge></TableCell>
+                            <TableCell>
+                              <Badge variant="secondary">{employee.partial
+                                ? `Fechado de ${employee.start.slice(8)}/${employee.start.slice(5, 7)} a ${employee.end.slice(8)}/${employee.end.slice(5, 7)}`
+                                : 'Mês inteiro fechado'}</Badge>
+                              {employee.status === 'desligado' && <Badge variant="outline" className="ml-1">Desligado</Badge>}
+                            </TableCell>
                             <TableCell>
                               <div className="flex justify-end gap-2">
                                 <Button
                                   variant="outline"
                                   size="sm"
                                   disabled={busy || periodCloseMut.isPending}
-                                  onClick={() => void downloadClosedEmployeePdf(employee.id, employee.full_name)}
+                                  onClick={() => void downloadClosedEmployeePdf(employee)}
                                 >
                                   <Download className="mr-1 h-4 w-4" />
                                   {busy && closedEmployeeActionId === employee.id && !periodCloseMut.isPending ? 'Gerando...' : 'Baixar PDF'}
@@ -968,7 +974,9 @@ export default function RHPonto() {
                     <Select value={cartaoEmployee} onValueChange={setCartaoEmployee}>
                       <SelectTrigger><SelectValue placeholder="Selecione um colaborador" /></SelectTrigger>
                       <SelectContent>
-                        {employees.map((e: any) => <SelectItem key={e.id} value={e.id}>{e.full_name}</SelectItem>)}
+                        {cartaoPeople.map((e: any) => (
+                          <SelectItem key={e.id} value={e.id}>{e.full_name}{e.status === 'desligado' ? ' (desligado)' : ''}</SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
                   </div>
@@ -997,15 +1005,17 @@ export default function RHPonto() {
                       disabled={!cartao || loadingCartao || refreshingCartao}
                       onClick={() => { void exportCartaoPdf(); }}
                     ><Download className="h-4 w-4" /> PDF</Button>
-                    <Button
-                      variant="outline"
-                      disabled={!cartaoEmployee || periodCloseMut.isPending}
-                      onClick={() => toggleCartaoPeriod(!cartao?.days.some((d: CartaoDay) => d.closed))}
-                    >
-                      {cartao?.days.some((d: CartaoDay) => d.closed) ? 'Reabrir mês' : 'Fechar mês'}
-                    </Button>
+                    {closedMonths.length > 0 && (
+                      <Button variant="outline" disabled={periodCloseMut.isPending} onClick={reopenCartaoPeriod}>Reabrir ponto</Button>
+                    )}
+                    {hasOpenDay && (
+                      <Button variant="outline" disabled={!cartao || periodCloseMut.isPending} onClick={() => setPeriodCloseOpen(true)}>Fechar período</Button>
+                    )}
                   </div>
                 </div>
+                {terminationDate && (
+                  <p className="text-xs text-muted-foreground">Desligado em {terminationDate.split('-').reverse().join('/')}: os dias seguintes não contam como falta.</p>
+                )}
                 {cartao?.warning && (
                   <p className="text-xs text-amber-600 flex items-start gap-1"><AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" /> {cartao.warning}</p>
                 )}
@@ -1479,6 +1489,17 @@ export default function RHPonto() {
           </div>
         </DialogContent>
       </Dialog>
+
+      <PeriodCloseDialog
+        open={periodCloseOpen}
+        onOpenChange={setPeriodCloseOpen}
+        employeeId={cartaoEmployee}
+        employeeName={cartaoPerson?.full_name || cartao?.employee.full_name || ''}
+        terminationDate={terminationDate}
+        initialStart={cartao?.period.start || cartaoStartDate}
+        initialEnd={cartao?.period.end || cartaoEndDate}
+        onClosed={(start, end) => { setCartaoPreset('personalizado'); setCartaoStart(start); setCartaoEnd(end); }}
+      />
 
       <Dialog
         open={closeActiveDialogOpen}

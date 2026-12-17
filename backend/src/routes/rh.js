@@ -20,6 +20,7 @@ import {
 import { resolveDaySchedule } from '../lib/work-schedule.js';
 import { vacationStatusFor } from '../lib/vacation-status.js';
 import { medicalDay } from '../lib/medical-day.js';
+import { closureRange, isClosedOn, planClosure } from '../lib/period-closure.js';
 import { listAppDevices } from '../lib/app-devices.js';
 import { listDuplicates, removeDuplicates, restoreBatch } from '../lib/punch-duplicates.js';
 
@@ -1404,12 +1405,17 @@ function punchTypeForIndex(index, total) {
   return 'retorno_intervalo';
 }
 
+// As datas saem do banco como texto: o driver entrega DATE como objeto Date, e
+// comparar isso com 'YYYY-MM-DD' fazia o fechamento parcial valer o mês inteiro.
+const CLOSURE_COLUMNS = `reference_month, closed, to_char(closed_from, 'YYYY-MM-DD') AS closed_from,
+       to_char(closed_through, 'YYYY-MM-DD') AS closed_through`;
+
 async function isPeriodClosed(orgId, employeeId, date) {
   const r = await query(
-    `SELECT closed FROM rh_period_closures WHERE organization_id = $1 AND employee_id = $2 AND reference_month = $3`,
+    `SELECT ${CLOSURE_COLUMNS} FROM rh_period_closures WHERE organization_id = $1 AND employee_id = $2 AND reference_month = $3`,
     [orgId, employeeId, referenceMonthOf(date)]
   );
-  return r.rows[0]?.closed === true;
+  return isClosedOn(r.rows[0], date);
 }
 
 // Turns one row of the generate_series query into a day of the card. The
@@ -1419,9 +1425,7 @@ function buildCartaoDay(row, { employee, organizationSchedule, tolerance, closur
   const date = toCharLocal(row.date) || String(row.date || '').slice(0, 10);
   const punches = Array.isArray(row.punches) ? row.punches : [];
   const isoDow = row.iso_dow || isoDowOf(row.date);
-  // Fechamento mensal fecha tudo; fechamento parcial fecha só até closed_through.
-  const dayClosed = Boolean(closure?.closed) &&
-    (!closure?.closed_through || date <= String(closure.closed_through).slice(0, 10));
+  const dayClosed = isClosedOn(closure, date);
 
   const sched = resolveDaySchedule({
     scale: {
@@ -1689,6 +1693,8 @@ async function ensureCartaoSchema() {
       `);
       // Fechamento parcial: permite fechar o ponto até um dia específico do mês.
       await query(`ALTER TABLE rh_period_closures ADD COLUMN IF NOT EXISTS closed_through DATE`);
+      await query(`ALTER TABLE rh_period_closures ADD COLUMN IF NOT EXISTS closed_from DATE`);
+      await query(`ALTER TABLE employees ADD COLUMN IF NOT EXISTS termination_date DATE`);
       await query(`CREATE INDEX IF NOT EXISTS idx_rh_period_closures ON rh_period_closures(employee_id, reference_month)`);
     })().catch((error) => {
       logError('rh.ponto.cartao.schema', error);
@@ -1827,6 +1833,9 @@ router.get('/ponto/cartao', async (req, res) => {
 
     const empRes = await query(
       `SELECT e.id, e.full_name, e.cpf, e.position, e.work_schedule, e.admission_date,
+              CASE WHEN lower(e.status::text) = 'desligado' THEN to_char(e.termination_date, 'YYYY-MM-DD') END AS termination_date,
+              (SELECT to_char(MAX(p.punched_at AT TIME ZONE 'America/Sao_Paulo'), 'YYYY-MM-DD')
+                 FROM time_punches p WHERE p.employee_id = e.id AND p.organization_id = e.organization_id) AS last_punch_date,
               o.work_schedule AS organization_work_schedule
          FROM employees e
          LEFT JOIN organizations o ON o.id = e.organization_id
@@ -1842,11 +1851,15 @@ router.get('/ponto/cartao', async (req, res) => {
         : String(employee.admission_date).slice(0, 10)
       : null;
     const periodStart = admissionDate && start < admissionDate ? admissionDate : start;
+    // Depois do desligamento não há jornada: sem isto o resto do mês virava falta.
+    // Batida posterior à data informada continua aparecendo, para o RH conferir.
+    const lastDay = [employee.termination_date, employee.termination_date && employee.last_punch_date].filter(Boolean).sort().pop() || null;
+    const periodEnd = lastDay && lastDay < end ? lastDay : end;
 
     const tolerance = await getCartaoTolerance(orgId, employee_id);
 
     const closedRes = await query(
-      `SELECT reference_month, closed, closed_through, closed_at, reopened_at
+      `SELECT ${CLOSURE_COLUMNS}, closed_at, reopened_at
          FROM rh_period_closures
         WHERE organization_id = $1 AND employee_id = $2 AND reference_month = ANY($3::varchar[])
         ORDER BY reference_month`,
@@ -1856,7 +1869,7 @@ router.get('/ponto/cartao', async (req, res) => {
 
     const capabilities = await getCartaoTableCapabilities(orgId);
     const days = (await queryCartaoDays({
-      employeeId: employee_id, orgId, start: periodStart, end, capabilities,
+      employeeId: employee_id, orgId, start: periodStart, end: periodEnd, capabilities,
     })).map((row) => buildCartaoDay(row, {
       employee,
       organizationSchedule,
@@ -1873,7 +1886,7 @@ router.get('/ponto/cartao', async (req, res) => {
     const yearStart = `${String(start).slice(0, 4)}-01-01`;
     const ytdStart = admissionDate && yearStart < admissionDate ? admissionDate : yearStart;
     const ytdDays = (await queryCartaoDays({
-      employeeId: employee_id, orgId, start: ytdStart, end, capabilities,
+      employeeId: employee_id, orgId, start: ytdStart, end: periodEnd, capabilities,
     })).map((row) => buildCartaoDay(row, {
       employee, organizationSchedule, tolerance, closure: null,
     }));
@@ -1887,8 +1900,9 @@ router.get('/ponto/cartao', async (req, res) => {
         position: employee.position,
         work_schedule: employee.work_schedule,
         admission_date: admissionDate,
+        termination_date: employee.termination_date || null,
       },
-      period: { start: periodStart <= end ? periodStart : start, end },
+      period: periodStart <= periodEnd ? { start: periodStart, end: periodEnd } : { start, end },
       days,
       totals: periodTotals,
       // Saldo is worked minus what the employee's own schedule says those days
@@ -1898,7 +1912,7 @@ router.get('/ponto/cartao', async (req, res) => {
       monthBank: buildMonthBank(days),
       yearToDate: {
         from: ytdStart,
-        to: end,
+        to: periodEnd,
         creditMinutes: ytdTotals.creditMinutes,
         debitMinutes: ytdTotals.debitMinutes,
         workedMinutes: ytdTotals.workedMinutes,
@@ -2241,26 +2255,33 @@ router.post('/ponto/duplicados/desfazer', async (req, res) => {
   }
 });
 
-// POST /ponto/cartao/period-close — fecha ou reabre o mês de um colaborador.
-// Aceita fechamento parcial via closed_through (YYYY-MM-DD): fecha o mês até
-// aquele dia. Sem closed_through, mantém o comportamento atual (mês inteiro).
+// POST /ponto/cartao/period-close — fecha ou reabre o ponto de um colaborador.
+// Fechar: { employee_id, start, end } fecha exatamente esse período, que pode
+// atravessar meses. Reabrir: { closed: false, start, end } reabre os meses tocados.
+// Também aceita reference_month (mês inteiro, ou até closed_through).
 router.post('/ponto/cartao/period-close', async (req, res) => {
   const { employee_id, reference_month, closed, closed_through } = req.body || {};
   if (!employee_id) return res.status(400).json({ error: 'employee_id obrigatório' });
-  if (!/^\d{4}-\d{2}$/.test(String(reference_month || ''))) {
-    return res.status(400).json({ error: 'reference_month deve estar no formato YYYY-MM' });
-  }
-  const m = Number(String(reference_month).slice(5, 7));
-  if (m < 1 || m > 12) return res.status(400).json({ error: 'Mês inválido' });
-  const shouldClose = closed !== false;
-  const rawClosedThrough = closed_through == null || closed_through === '' || closed_through === 'null' ? null : String(closed_through);
-  let closedThrough = null;
-  if (shouldClose && rawClosedThrough) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(rawClosedThrough) || !rawClosedThrough.startsWith(String(reference_month))) {
+  let { start, end } = req.body || {};
+  if (!start && !end) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(reference_month || ''))) {
+      return res.status(400).json({ error: 'Informe a data inicial e a final do fechamento' });
+    }
+    const full = closureRange(reference_month);
+    start = full.from;
+    end = closed === false || !closed_through || closed_through === 'null' ? full.through : String(closed_through);
+    if (referenceMonthOf(end) !== reference_month) {
       return res.status(400).json({ error: 'closed_through deve ser YYYY-MM-DD dentro do mês fechado' });
     }
-    closedThrough = rawClosedThrough;
   }
+  if (!isValidCivilDate(start) || !isValidCivilDate(end)) {
+    return res.status(400).json({ error: 'Informe a data inicial e a final do fechamento' });
+  }
+  if (start > end) return res.status(400).json({ error: 'A data inicial não pode ser depois da final' });
+  const months = monthsBetween(start, end);
+  if (months.length > 12) return res.status(400).json({ error: 'Feche no máximo 12 meses de cada vez' });
+  const shouldClose = closed !== false;
+  const br = (d) => d.split('-').reverse().join('/');
 
   try {
     const orgId = req.query.org_id || await getUserOrgId(req.userId);
@@ -2274,30 +2295,88 @@ router.post('/ponto/cartao/period-close', async (req, res) => {
     );
     if (!empRes.rows[0]) return res.status(404).json({ error: 'Colaborador não encontrado' });
 
+    const current = await query(
+      `SELECT ${CLOSURE_COLUMNS} FROM rh_period_closures
+        WHERE organization_id = $1 AND employee_id = $2 AND reference_month = ANY($3::varchar[])`,
+      [orgId, employee_id, months]
+    );
+
+    if (!shouldClose) {
+      await query(
+        `UPDATE rh_period_closures
+            SET closed = false, closed_from = NULL, closed_through = NULL, reopened_by = $4, reopened_at = NOW()
+          WHERE organization_id = $1 AND employee_id = $2 AND reference_month = ANY($3::varchar[]) AND closed = true`,
+        [orgId, employee_id, months, req.userId]
+      );
+      const reopened = current.rows.filter((c) => c.closed);
+      await auditLog(orgId, 'time_period', employee_id, 'reopen', reopened.map((c) => {
+        const r = closureRange(c.reference_month, c);
+        return { field: `period:${c.reference_month}`, oldVal: `fechado de ${br(r.from)} a ${br(r.through)}`, newVal: 'aberto' };
+      }), req.userId);
+      return res.json({ ok: true, employee_id, closed: false, months: reopened.map((c) => c.reference_month) });
+    }
+
+    const plan = planClosure(start, end, new Map(current.rows.map((c) => [c.reference_month, c])));
+    if (plan.conflict) {
+      const c = plan.conflict;
+      const already = `O ponto já está fechado de ${br(c.from)} a ${br(c.through)}.`;
+      return res.status(409).json({
+        error: c.reason === 'gap'
+          ? `${already} Deixe os períodos encostados ou reabra o mês antes.`
+          : `${already} Para mudar as datas, reabra o ponto e feche de novo.`,
+      });
+    }
+
+    // Um comando só: ou todos os meses do período fecham, ou nenhum.
     await query(
       `INSERT INTO rh_period_closures
-         (organization_id, employee_id, reference_month, closed, closed_through, closed_by, closed_at, reopened_by, reopened_at)
-       VALUES ($1, $2, $3, $4, $5::date, $6, CASE WHEN $4 THEN NOW() ELSE NULL END, $7, CASE WHEN $4 THEN NULL ELSE NOW() END)
+         (organization_id, employee_id, reference_month, closed, closed_from, closed_through, closed_by, closed_at)
+       SELECT $1, $2, s.month, true, s.day_from, s.day_through, $6, NOW()
+         FROM unnest($3::varchar[], $4::date[], $5::date[]) AS s(month, day_from, day_through)
        ON CONFLICT (employee_id, reference_month) DO UPDATE
-         SET closed = EXCLUDED.closed,
-             closed_through = CASE WHEN EXCLUDED.closed THEN EXCLUDED.closed_through ELSE NULL END,
-             closed_by = CASE WHEN EXCLUDED.closed THEN EXCLUDED.closed_by ELSE rh_period_closures.closed_by END,
-             closed_at = CASE WHEN EXCLUDED.closed THEN NOW() ELSE rh_period_closures.closed_at END,
-             reopened_by = CASE WHEN EXCLUDED.closed THEN NULL ELSE EXCLUDED.reopened_by END,
-             reopened_at = CASE WHEN EXCLUDED.closed THEN NULL ELSE NOW() END`,
-      [orgId, employee_id, reference_month, shouldClose, closedThrough, req.userId, req.userId]
+         SET closed = true, closed_from = EXCLUDED.closed_from, closed_through = EXCLUDED.closed_through,
+             closed_by = EXCLUDED.closed_by, closed_at = NOW(), reopened_by = NULL, reopened_at = NULL`,
+      [orgId, employee_id, plan.rows.map((r) => r.month), plan.rows.map((r) => r.from), plan.rows.map((r) => r.through), req.userId]
     );
 
-    await auditLog(
-      orgId, 'time_period', employee_id, shouldClose ? 'close' : 'reopen',
-      [{ field: `period:${reference_month}`, oldVal: shouldClose ? 'aberto' : 'fechado', newVal: shouldClose ? 'fechado' : 'aberto' }],
-      req.userId
-    );
+    await auditLog(orgId, 'time_period', employee_id, 'close', plan.rows.map((row) => {
+      const r = closureRange(row.month, { closed_from: row.from, closed_through: row.through });
+      return { field: `period:${row.month}`, oldVal: 'aberto', newVal: `fechado de ${br(r.from)} a ${br(r.through)}` };
+    }), req.userId);
 
-    res.json({ ok: true, employee_id, reference_month, closed: shouldClose });
+    res.json({ ok: true, employee_id, start, end, closed: true, months: plan.rows.map((r) => r.month) });
   } catch (err) {
     logError('rh.ponto.cartao.period_close', err);
     res.status(500).json({ error: 'Erro ao alterar o fechamento do período' });
+  }
+});
+
+// GET /ponto/cartao/period-closed — quem tem ponto fechado no mês, inteiro ou só
+// parte dele, incluindo quem já foi desligado.
+router.get('/ponto/cartao/period-closed', async (req, res) => {
+  const month = String(req.query.reference_month || '');
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+    return res.status(400).json({ error: 'reference_month deve estar no formato YYYY-MM' });
+  }
+  try {
+    const orgId = await getUserOrgId(req.userId);
+    if (!orgId) return res.status(400).json({ error: 'Organização não encontrada' });
+    await ensureCartaoSchema();
+    const { rows } = await query(
+      `SELECT e.id, e.full_name, e.status, ${CLOSURE_COLUMNS}
+         FROM rh_period_closures pc
+         JOIN employees e ON e.id = pc.employee_id AND e.organization_id = pc.organization_id
+        WHERE pc.organization_id = $1 AND pc.reference_month = $2 AND pc.closed = true
+        ORDER BY e.full_name`,
+      [orgId, month]
+    );
+    res.json(rows.map(({ id, full_name, status, closed_from, closed_through }) => {
+      const { from, through } = closureRange(month, { closed_from, closed_through });
+      return { id, full_name, status, start: from, end: through, partial: Boolean(closed_from || closed_through) };
+    }));
+  } catch (err) {
+    logError('rh.ponto.cartao.period_closed', err);
+    res.status(500).json({ error: 'Erro ao carregar os pontos fechados' });
   }
 });
 
@@ -2315,7 +2394,7 @@ router.get('/ponto/cartao/period-close-active', async (req, res) => {
     await ensureCartaoSchema();
     const result = await query(
       `SELECT e.id, e.full_name,
-              (COALESCE(pc.closed, false) AND pc.closed_through IS NULL) AS closed
+              (COALESCE(pc.closed, false) AND pc.closed_from IS NULL AND pc.closed_through IS NULL) AS closed
          FROM employees e
          LEFT JOIN rh_period_closures pc
            ON pc.employee_id = e.id
@@ -2364,7 +2443,7 @@ router.post('/ponto/cartao/period-close-active', async (req, res) => {
             AND pc.reference_month = $3::varchar(7)
           WHERE e.organization_id = $1
             AND COALESCE(e.status::text, '') IN ('ativo', 'active')
-            AND (COALESCE(pc.closed, false) = false OR pc.closed_through IS NOT NULL)
+            AND (COALESCE(pc.closed, false) = false OR pc.closed_from IS NOT NULL OR pc.closed_through IS NOT NULL)
             AND e.id = ANY($2::uuid[])`,
         [orgId, selectedIds, reference_month]
       );
@@ -2389,10 +2468,12 @@ router.post('/ponto/cartao/period-close-active', async (req, res) => {
                  AND existing.employee_id = e.id
                  AND existing.reference_month = $2::varchar(7)
                  AND existing.closed = true
+                 AND existing.closed_from IS NULL
                  AND existing.closed_through IS NULL
             )
          ON CONFLICT (employee_id, reference_month) DO UPDATE
            SET closed = true,
+               closed_from = NULL,
                closed_through = NULL,
                closed_by = EXCLUDED.closed_by,
                closed_at = NOW(),
