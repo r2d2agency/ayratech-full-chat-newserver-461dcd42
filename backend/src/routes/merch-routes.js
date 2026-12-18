@@ -3948,7 +3948,7 @@ async function calculateRouteExecutionProgress(routeId, routeBrandId = null) {
   let brandFilter = '';
   if (routeBrandId) {
     params.push(routeBrandId);
-    brandFilter = ` AND rpe.route_brand_id = $${params.length}`;
+    brandFilter = ` AND COALESCE(rpe.route_brand_id, (SELECT id FROM solo)) = $${params.length}`;
   }
 
   // Mesma ordem de prioridade que o app recebe no detalhe da rota: marca →
@@ -3956,9 +3956,15 @@ async function calculateRouteExecutionProgress(routeId, routeBrandId = null) {
   // o produto não pertence a uma marca da rota; antes ela podia exigir aqui uma
   // foto que o app nem pedia.
   const cfg = (col, def) => `COALESCE(rb.eff_${col}, bc_rb.${col}, CASE WHEN rb.id IS NULL THEN COALESCE(r.eff_${col}, bc_route.${col}) END, bc_brand.${col}, ${def})`;
+  // Rota de uma marca só: produto, foto e status gravados sem marca são dessa
+  // marca. Vários caminhos de criação gravam o produto sem marca; o app junta
+  // tudo num cartão e a foto podia ir para a metade "sem marca", deixando a
+  // marca cobrando foto para sempre.
   const progressRes = await query(
-    `WITH items AS (
-       SELECT rpe.category_id, rpe.route_brand_id, rpe.status, pr.name as product_name,
+    `WITH solo AS (
+       SELECT CASE WHEN COUNT(*) = 1 THEN (ARRAY_AGG(id))[1] END AS id FROM route_brands WHERE route_id = $1
+     ), items AS (
+       SELECT rpe.category_id, COALESCE(rpe.route_brand_id, (SELECT id FROM solo)) as route_brand_id, rpe.status, pr.name as product_name,
               COALESCE(rpe.exposure_point, 'natural') = 'extra' as is_extra,
               mb.name as brand_name, rb.sort_order,
               ${cfg('checklist_type', "'standard'")} as checklist_type,
@@ -3970,7 +3976,7 @@ async function calculateRouteExecutionProgress(routeId, routeBrandId = null) {
          FROM route_product_executions rpe
          JOIN merch_routes r ON r.id = rpe.route_id
          JOIN merch_products pr ON pr.id = rpe.product_id
-         LEFT JOIN route_brands rb ON rb.id = rpe.route_brand_id
+         LEFT JOIN route_brands rb ON rb.id = COALESCE(rpe.route_brand_id, (SELECT id FROM solo))
          LEFT JOIN merch_brands mb ON mb.id = rb.brand_id
          LEFT JOIN brand_checklists bc_rb ON bc_rb.id = rb.checklist_id
          LEFT JOIN brand_checklists bc_route ON bc_route.id = r.checklist_id
@@ -4008,7 +4014,7 @@ async function calculateRouteExecutionProgress(routeId, routeBrandId = null) {
                 BOOL_OR(COALESCE(m.completed, false)) as done
            FROM merch_execution_categories m
           WHERE m.route_id = $1 AND m.category_id IS NOT DISTINCT FROM grp.category_id
-            AND m.route_brand_id IS NOT DISTINCT FROM grp.route_brand_id
+            AND COALESCE(m.route_brand_id, (SELECT id FROM solo)) IS NOT DISTINCT FROM grp.route_brand_id
        ) mec ON true
        LEFT JOIN LATERAL (
          SELECT COUNT(DISTINCT p.photo_url) FILTER (WHERE p.photo_type = 'category_before')::int as before_count,
@@ -4016,7 +4022,7 @@ async function calculateRouteExecutionProgress(routeId, routeBrandId = null) {
                 COUNT(DISTINCT p.photo_url) FILTER (WHERE p.photo_type = 'extra_point' OR p.exposure_point = 'extra')::int as extra_count
            FROM route_photos p
           WHERE p.route_id = $1 AND p.category_id IS NOT DISTINCT FROM grp.category_id
-            AND p.route_brand_id IS NOT DISTINCT FROM grp.route_brand_id
+            AND COALESCE(p.route_brand_id, (SELECT id FROM solo)) IS NOT DISTINCT FROM grp.route_brand_id
        ) ph ON true
       ORDER BY grp.sort_order NULLS LAST, grp.brand_name, pc.name`,
     params

@@ -986,6 +986,8 @@ export default function PromotorRota() {
   // Multi-brand support
   const isMultiBrand = route?.is_multi_brand && route?.route_brands?.length > 1;
   const routeBrands = route?.route_brands || [];
+  // Rota de uma marca só: produto, foto e status gravados sem marca são dessa marca (igual ao servidor).
+  const soloBrandId: string | null = routeBrands.length === 1 ? routeBrands[0].id : null;
   const currentBrand = useMemo(() => routeBrands.find((rb: any) => rb.brand_id === activeBrandId), [routeBrands, activeBrandId]);
 
   useEffect(() => {
@@ -1108,11 +1110,25 @@ export default function PromotorRota() {
 
   const groupedExecs = useMemo(() => {
     const groups: Record<string, { catId: string; execs: any[]; isExtraGroup?: boolean }> = {};
+    // Cada cartão é uma categoria de uma marca, como o servidor confere. Duas
+    // categorias com o mesmo nome (cadastro repetido, ou produto sem marca ao
+    // lado de produto com marca) viravam um cartão só: a foto ia para uma e a
+    // outra ficava cobrando foto para sempre. Agora a segunda vira "Nome (2)".
+    const labelOf = new Map<string, string>();
+    const usedLabels = new Set<string>();
     filteredExecs.forEach((e: any) => {
       // Na lista de marcas (nenhuma aberta) a marca entra na chave: sem isto,
       // duas marcas com a mesma categoria viravam um grupo só e a foto de uma
       // concluía os produtos da outra.
-      const baseCat = (e.category_name || 'Sem Categoria') + (isMultiBrand && !activeBrandId ? ` #${e.route_brand_id}` : '');
+      const name = (e.category_name || 'Sem Categoria') + (isMultiBrand && !activeBrandId ? ` #${e.route_brand_id}` : '');
+      const id = `${e.category_id ?? 'null'}_${e.route_brand_id || soloBrandId || 'null'}`;
+      if (!labelOf.has(id)) {
+        let label = name;
+        for (let n = 2; usedLabels.has(label); n++) label = `${name} (${n})`;
+        labelOf.set(id, label);
+        usedLabels.add(label);
+      }
+      const baseCat = labelOf.get(id)!;
       if (e.exposure_point === 'extra') {
         const extraKey = `${baseCat} (Ponto Extra)`;
         if (!groups[extraKey]) groups[extraKey] = { catId: e.category_id, execs: [], isExtraGroup: true };
@@ -1123,7 +1139,7 @@ export default function PromotorRota() {
       }
     });
     return groups;
-  }, [filteredExecs, isMultiBrand, activeBrandId]);
+  }, [filteredExecs, isMultiBrand, activeBrandId, soloBrandId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1261,7 +1277,7 @@ export default function PromotorRota() {
       const routeBrandId = execs[0]?.route_brand_id;
       const categoryKey = `${catId}_${routeBrandId || 'null'}`;
       const catStatus = categoryStatusMap[categoryKey] || categoryStatusMap[catId];
-      const rbConfig = isMultiBrand ? routeBrands.find((b: any) => b.id === routeBrandId) : null;
+      const rbConfig = routeBrands.find((b: any) => b.id === routeBrandId) || null;
       const source = rbConfig || (route as any);
       // Per-brand (ou rota): se contagem OU validade são exigidas, NÃO auto-completa.
       // Progresso tem que ser produto a produto via formulário do produto.
@@ -1978,7 +1994,7 @@ export default function PromotorRota() {
     const catStatus = categoryStatusMap[categoryKey] || categoryStatusMap[exec.category_id];
     
     // Check checklist settings for this brand
-    const rb = isMultiBrand ? routeBrands.find((b: any) => b.id === routeBrandId) : null;
+    const rb = routeBrands.find((b: any) => b.id === routeBrandId) || null;
     const requireCategoryPhotos = (rb || route as any)?.require_category_photos !== false;
     const photoMode = (rb || route as any)?.category_photo_mode || 'both';
     const hasCategoryAccess = !!catStatus?.products_unlocked || !!catStatus?.category_before_photo || !!optimisticBeforeUnlock[categoryKey] || (photoMode === 'after' && !!catStatus?.point_type);
@@ -2106,7 +2122,7 @@ export default function PromotorRota() {
               const catStatus = categoryStatusMap[categoryKey] || categoryStatusMap[catId];
               
               // Use checklist settings if available
-              const rb = isMultiBrand ? routeBrands.find((b: any) => b.brand_id === activeBrandId) : null;
+              const rb = routeBrands.find((b: any) => b.id === routeBrandId) || (isMultiBrand ? routeBrands.find((b: any) => b.brand_id === activeBrandId) : null) || null;
               const photoMode = (rb || route as any)?.category_photo_mode || 'both';
               const requireCategoryPhotos = (rb || route as any)?.require_category_photos !== false;
               
@@ -2133,7 +2149,7 @@ export default function PromotorRota() {
                 [...(route?.photos || []), ...optimisticPhotos]
                   .filter((p: any) =>
                     (p.category_id || null) === (catId || null) &&
-                    (p.route_brand_id || null) === (routeBrandId || null) &&
+                    (p.route_brand_id || soloBrandId || null) === (routeBrandId || soloBrandId || null) &&
                     p.photo_type === 'category_after'
                   )
                   .map((p: any) => p.photo_url)
@@ -2274,14 +2290,14 @@ export default function PromotorRota() {
                       routeBrandId={routeBrandId}
                       photos={[...(route?.photos || []), ...optimisticPhotos].filter((p: any) =>
                         (p.category_id || null) === (catId || null) &&
-                        (p.route_brand_id || null) === (routeBrandId || null) &&
+                        (p.route_brand_id || soloBrandId || null) === (routeBrandId || soloBrandId || null) &&
                         (p.photo_type === 'category_before' || p.photo_type === 'category_after')
                       )}
                       hasAnyBefore={
                         !!catStatus?.category_before_photo ||
                         [...(route?.photos || []), ...optimisticPhotos].some((p: any) =>
                           (p.category_id || null) === (catId || null) &&
-                          (p.route_brand_id || null) === (routeBrandId || null) &&
+                          (p.route_brand_id || soloBrandId || null) === (routeBrandId || soloBrandId || null) &&
                           p.photo_type === 'category_before'
                         )
                       }
@@ -2289,7 +2305,7 @@ export default function PromotorRota() {
                         !!catStatus?.category_after_photo ||
                         [...(route?.photos || []), ...optimisticPhotos].some((p: any) =>
                           (p.category_id || null) === (catId || null) &&
-                          (p.route_brand_id || null) === (routeBrandId || null) &&
+                          (p.route_brand_id || soloBrandId || null) === (routeBrandId || soloBrandId || null) &&
                           p.photo_type === 'category_after'
                         )
                       }
@@ -2403,7 +2419,7 @@ export default function PromotorRota() {
                         catStatus?.category_before_photo ||
                         ([...(route?.photos || []), ...optimisticPhotos].find((p: any) =>
                           (p.category_id || null) === (catId || null) &&
-                          (p.route_brand_id || null) === (routeBrandId || null) &&
+                          (p.route_brand_id || soloBrandId || null) === (routeBrandId || soloBrandId || null) &&
                           p.photo_type === 'category_before'
                         )?.photo_url ?? null)
                       }
@@ -2434,7 +2450,7 @@ export default function PromotorRota() {
                 return !!rb && rb.checklist_type !== 'checkin_only';
               });
               const productIsRequired = (exec: any) => {
-                const rbConfig = isMultiBrand ? routeBrands.find((b: any) => b.id === exec.route_brand_id) : null;
+                const rbConfig = routeBrands.find((b: any) => b.id === exec.route_brand_id) || null;
                 const source = rbConfig || (route as any);
                 const photoOnlyAfter = source?.require_category_photos !== false &&
                   (source?.category_photo_mode || 'both') === 'after' &&
@@ -2465,7 +2481,7 @@ export default function PromotorRota() {
               const globalMissingBeforePhotos = isCheckinOnlyMode ? [] : Object.entries(allExecutionsGroupedGlobal).filter(([key, data]: [string, any]) => {
                 const { catId, routeBrandId, execs } = data;
                 const catStatus = categoryStatusMap[key] || categoryStatusMap[catId];
-                const rbConfig = isMultiBrand ? routeBrands.find((b: any) => b.id === routeBrandId) : null;
+                const rbConfig = routeBrands.find((b: any) => b.id === routeBrandId) || null;
                 const reqPhotos = (rbConfig || route as any)?.require_category_photos !== false;
                 const pMode = (rbConfig || route as any)?.category_photo_mode || 'both';
                 const needsBefore = reqPhotos && (pMode === 'both' || pMode === 'before');
@@ -2482,7 +2498,7 @@ export default function PromotorRota() {
                  const allDone = execs.every((e: any) => e.status === 'completed');
                 
                 // Busca as configurações da marca para esta categoria
-                const rbConfig = isMultiBrand ? routeBrands.find((b: any) => b.id === routeBrandId) : null;
+                const rbConfig = routeBrands.find((b: any) => b.id === routeBrandId) || null;
                 const reqPhotos = (rbConfig || route as any)?.require_category_photos !== false;
                 const pMode = (rbConfig || route as any)?.category_photo_mode || 'both';
                 
@@ -2492,7 +2508,7 @@ export default function PromotorRota() {
                    [...(route?.photos || []), ...optimisticPhotos]
                      .filter((p: any) =>
                        (p.category_id || null) === (catId || null) &&
-                       (!isMultiBrand || (p.route_brand_id || null) === (routeBrandId || null)) &&
+                       (p.route_brand_id || soloBrandId || null) === (routeBrandId || soloBrandId || null) &&
                        p.photo_type === 'category_after'
                      )
                      .map((p: any) => p.photo_url)
@@ -2538,11 +2554,11 @@ export default function PromotorRota() {
               const checkinAt = route?.checkin_at ? new Date(route.checkin_at) : null;
               const elapsedMinutes = checkinAt ? Math.floor((currentTime.getTime() - checkinAt.getTime()) / 60000) : 0;
               const hasMinDurationMet = minDuration === 0 || elapsedMinutes >= minDuration;
+              const minutesLeft = Math.max(1, minDuration - elapsedMinutes);
               
               // A rota só pode ser concluída se TODOS os produtos, TODAS as fotos (antes+depois) e tempo mínimo forem respeitados
               const stockCountPending = stockCountBlocking.length;
-              const localQueueAllowsCheckout = !isOnline || isSyncing || Object.keys(optimisticAfterPhoto).length > 0;
-              const canCompleteRoute = allProductsDoneGlobal && allBrandsCompleted && allBeforePhotosDone && allAfterPhotosDone && hasMinDurationMet && stockCountPending === 0 && localQueueAllowsCheckout;
+              const canCompleteRoute = allProductsDoneGlobal && allBrandsCompleted && allBeforePhotosDone && allAfterPhotosDone && hasMinDurationMet && stockCountPending === 0;
               
               return (
                 <>
@@ -2588,7 +2604,7 @@ export default function PromotorRota() {
                       return;
                     }
                     if (!hasMinDurationMet) {
-                      toast.error(`Tempo mínimo de permanência não atingido. Faltam ${minDuration - elapsedMinutes} minuto(s).`);
+                      toast.error(`Tempo mínimo de permanência não atingido. Faltam ${minutesLeft} minuto(s).`);
                       return;
                     }
                     if (!isOnline) {
@@ -2609,7 +2625,7 @@ export default function PromotorRota() {
                           ? (stockCountPending > 0
                               ? `Contagem de estoque obrigatória pendente em ${stockCountPending} marca(s).`
                               : !hasMinDurationMet
-                                ? `Tempo mínimo: faltam ${minDuration - elapsedMinutes} min.`
+                                ? `Tempo mínimo: faltam ${minutesLeft} min.`
                                 : !allBrandsCompleted
                                   ? 'Conclua o checklist de todas as marcas antes de finalizar a rota.'
                                   : 'Aguarde o check-in ser processado.')
@@ -2623,7 +2639,7 @@ export default function PromotorRota() {
                                   ? 'Conclua o checklist de todas as marcas antes de finalizar a rota.'
                                   : stockCountPending > 0
                                     ? `Contagem de estoque obrigatória pendente em ${stockCountPending} marca(s).`
-                                    : `Tempo mínimo: faltam ${minDuration - elapsedMinutes} min.`}
+                                    : `Tempo mínimo: faltam ${minutesLeft} min.`}
                       </p>
                       {(isCheckinOnlyMode ? hasMinDurationMet : allProductsDoneGlobal && allBrandsCompleted && allAfterPhotosDone) && !hasMinDurationMet && (
                         <p className="text-[10px] text-center text-muted-foreground flex items-center justify-center gap-1">
@@ -2775,13 +2791,14 @@ export default function PromotorRota() {
               const checkinAt = route?.checkin_at ? new Date(route.checkin_at) : null;
               const elapsedMinutes = checkinAt ? Math.floor((currentTime.getTime() - checkinAt.getTime()) / 60000) : 0;
               const hasMinDurationMet = minDuration === 0 || elapsedMinutes >= minDuration;
+              const minutesLeft = Math.max(1, minDuration - elapsedMinutes);
               return (
                 <div className="pt-2 space-y-1">
                   <Button
                     className="w-full h-12"
                     onClick={async () => {
                       if (!hasMinDurationMet) {
-                        toast.error(`Tempo mínimo de permanência não atingido. Faltam ${minDuration - elapsedMinutes} minuto(s).`);
+                        toast.error(`Tempo mínimo de permanência não atingido. Faltam ${minutesLeft} minuto(s).`);
                         return;
                       }
                       if (isOnline) {
@@ -2798,7 +2815,7 @@ export default function PromotorRota() {
                   </Button>
                   {!hasMinDurationMet && (
                     <p className="text-[10px] text-center text-muted-foreground flex items-center justify-center gap-1">
-                      <Clock className="h-3 w-3" /> Tempo mínimo: faltam {minDuration - elapsedMinutes} min
+                      <Clock className="h-3 w-3" /> Tempo mínimo: faltam {minutesLeft} min
                     </p>
                   )}
                 </div>

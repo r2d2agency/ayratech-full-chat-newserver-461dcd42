@@ -41,14 +41,17 @@ export function routeProgress(route: any, local: LocalEvidence = {}): RouteProgr
   const perBrand: RouteProgress['brands'] = {};
   let total = 0;
   let done = 0;
+  // Rota de uma marca só: o que foi gravado sem marca é dessa marca (igual ao servidor).
+  const solo = brands.length === 1 ? brands[0].id : null;
+  const brandOf = (v: any) => v || solo || null;
 
   const groups = new Map<string, { categoryId: any; rb: any; execs: any[] }>();
   for (const e of route?.executions || []) {
-    const rb = brands.find((b) => b.id === e.route_brand_id) || null;
+    const rb = brands.find((b) => b.id === brandOf(e.route_brand_id)) || null;
     // Produto de marca que saiu da rota, ou sem marca numa rota de várias
     // marcas: o app não mostra, então não pode travar.
     if (!rb && (e.route_brand_id || brands.length > 1)) continue;
-    const key = photoKey(e.category_id, e.route_brand_id);
+    const key = photoKey(e.category_id, brandOf(e.route_brand_id));
     if (!groups.has(key)) groups.set(key, { categoryId: e.category_id ?? null, rb, execs: [] });
     groups.get(key)!.execs.push(e);
   }
@@ -60,10 +63,13 @@ export function routeProgress(route: any, local: LocalEvidence = {}): RouteProgr
     const mode = cfg.category_photo_mode || 'both';
     const needsPhotos = cfg.require_category_photos !== false;
     const photoOnly = !cfg.require_stock_count && !cfg.require_validity_check;
-    const status = (route.category_statuses || []).find((c: any) => photoKey(c.category_id, c.route_brand_id) === key);
+    const status = (route.category_statuses || []).find((c: any) => photoKey(c.category_id, brandOf(c.route_brand_id)) === key);
     const countPhotos = (match: (p: any) => boolean) =>
-      new Set(photos.filter((p) => p.photo_url && photoKey(p.category_id, p.route_brand_id) === key && match(p)).map((p) => p.photo_url)).size;
+      new Set(photos.filter((p) => p.photo_url && photoKey(p.category_id, brandOf(p.route_brand_id)) === key && match(p)).map((p) => p.photo_url)).size;
 
+    // O aparelho pode ter guardado a foto na chave sem marca.
+    const keys = solo ? [key, photoKey(categoryId, null)] : [key];
+    const localHas = (map: Record<string, boolean> | undefined, prefix = '') => keys.some((k) => !!map?.[prefix + k]);
     let photosOk = true;
     const tally = (t: number, d: number, kind: PendingKind, missing = t - d) => {
       total += t;
@@ -84,7 +90,7 @@ export function routeProgress(route: any, local: LocalEvidence = {}): RouteProgr
     };
 
     if (needsPhotos && (mode === 'before' || mode === 'both')) {
-      const ok = !!status?.category_before_photo || !!status?.products_unlocked || !!local.beforeUnlocked?.[key]
+      const ok = !!status?.category_before_photo || !!status?.products_unlocked || localHas(local.beforeUnlocked)
         || countPhotos((p) => p.photo_type === 'category_before') > 0;
       photosOk = photosOk && ok;
       tally(1, ok ? 1 : 0, 'before');
@@ -92,7 +98,7 @@ export function routeProgress(route: any, local: LocalEvidence = {}): RouteProgr
     if (needsPhotos && (mode === 'after' || mode === 'both')) {
       const min = Math.max(1, parseInt(cfg.min_category_photos_after, 10) || 1);
       const count = countPhotos((p) => p.photo_type === 'category_after');
-      const ok = !!status?.completed || !!local.afterDone?.[key] || (min === 1 && !!status?.category_after_photo) || count >= min;
+      const ok = !!status?.completed || localHas(local.afterDone) || (min === 1 && !!status?.category_after_photo) || count >= min;
       photosOk = photosOk && ok;
       tally(1, ok ? 1 : 0, 'after', Math.max(1, min - count));
     }
@@ -105,7 +111,7 @@ export function routeProgress(route: any, local: LocalEvidence = {}): RouteProgr
       tally(natural.length, photoOnly && photosOk ? natural.length : natural.filter(isDone).length, 'products');
     }
     if (extra.length) {
-      const hasPhoto = !!local.extraPhotos?.[`extra_${key}`] || countPhotos((p) => p.photo_type === 'extra_point' || p.exposure_point === 'extra') > 0;
+      const hasPhoto = localHas(local.extraPhotos, 'extra_') || countPhotos((p) => p.photo_type === 'extra_point' || p.exposure_point === 'extra') > 0;
       tally(extra.length, hasPhoto ? extra.length : extra.filter(isDone).length, 'extra');
     }
   }

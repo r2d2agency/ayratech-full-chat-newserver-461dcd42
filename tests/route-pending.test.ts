@@ -28,6 +28,29 @@ test('marca com foto faltando não fica em 100% nem libera a rota', () => {
   assert.equal(routeProgress(route, { afterDone: { Doces_Copini: true } }).pending.length, 1);
 });
 
+test('rota de uma marca só: o que foi gravado sem marca é da marca', () => {
+  const gtex = brand('Gtex', { category_photo_mode: 'after' });
+  const route = {
+    route_brands: [gtex],
+    // Parte dos produtos gravada sem marca, parte com a marca.
+    executions: [exec('1', null, 'Gtex'), exec('2', 'Gtex', 'Gtex')],
+    category_statuses: [{ category_id: 'Gtex', route_brand_id: null, category_after_photo: 'f1', completed: true }],
+    photos: [{ category_id: 'Gtex', route_brand_id: null, photo_type: 'category_after', photo_url: 'f1' }],
+  };
+  const r = routeProgress(route);
+  assert.deepEqual(r.pending, []);
+  assert.equal(r.pct, 100);
+  assert.equal(r.brands.Gtex.pct, 100);
+  // Sem foto nenhuma: um único pedido, para a marca.
+  const empty = routeProgress({ ...route, category_statuses: [], photos: [] });
+  assert.deepEqual(kinds(empty), ['Gtex:after:Gtex']);
+  // Foto feita no aparelho, guardada na chave sem marca, também conta.
+  assert.deepEqual(routeProgress({ ...route, category_statuses: [], photos: [] }, { afterDone: { Gtex_null: true } }).pending, []);
+  // Com duas marcas, produto sem marca continua fora.
+  const two = routeProgress({ route_brands: [gtex, brand('Outra')], executions: [exec('1', null, 'Gtex')] });
+  assert.deepEqual(two.pending, []);
+});
+
 test('100% só quando não falta nada, mesmo com muitos produtos', () => {
   const route = {
     route_brands: [brand('Apti', { require_stock_count: true, require_category_photos: false })],
