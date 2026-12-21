@@ -38,7 +38,7 @@ import { cn } from "@/lib/utils";
 import { evaluatePunchGate, usePunchCheckinConfig } from "@/lib/punch-gate";
 import { isTerminalCall } from "@/lib/offline-queue-rules";
 import { SyncStatusIndicator } from "@/components/promotor/SyncStatusIndicator";
-import { routeSlotKey, routeHasCheckin, hasCheckoutForSlot, visitSlotKey, hhmmToMinutes, evaluateCheckinWindow, currentSaoPauloMinutes } from "@/lib/route-slot";
+import { pickActiveRoute, routeSlotKey, routeHasCheckin, hasCheckoutForSlot, visitSlotKey, hhmmToMinutes, evaluateCheckinWindow, currentSaoPauloMinutes } from "@/lib/route-slot";
 import { routeDisplayStatus } from "@/lib/route-status";
 
 
@@ -231,9 +231,12 @@ export default function PromotorHome() {
     const serverActive = data?.active_route;
     if (!serverActive) return null;
     const local = todayRoutes.find((r: any) => r.id === serverActive.id);
-    return local ? { ...serverActive, ...local } : serverActive;
+    const merged = local ? { ...serverActive, ...local } : serverActive;
+    // Dados salvos antes da correção podem trazer a rota aberta por um colega.
+    return merged.executed_by_other ? pickActiveRoute(todayRoutes, data?.employee?.id) : merged;
   })();
-  const nextRoute = data?.next_route;
+  const nextRoute = data?.next_route
+    || (!activeRoute && todayRoutes.find((r: any) => ['scheduled', 'confirmed'].includes(r.status))) || null;
   const hasRoutesToday = data?.has_routes_today || false;
   const completedRoutesCount = data?.completed_routes_count || 0;
   const pendingRoutesCount = data?.pending_routes_count || 0;
@@ -1539,7 +1542,7 @@ export default function PromotorHome() {
                           <div className="flex items-center gap-2">
                             <span className="text-sm font-medium truncate">{r.pdv_name}</span>
                             <Badge className={`${STATUS_COLORS[displayStatus] || 'bg-muted'} text-[9px]`}>
-                              {STATUS_LABELS[displayStatus] || displayStatus}
+                              {displayStatus === 'in_progress' && r.executed_by_other ? 'Aberta por colega' : STATUS_LABELS[displayStatus] || displayStatus}
                             </Badge>
                           </div>
                           <div className="flex items-center gap-3 text-xs text-muted-foreground mt-0.5">

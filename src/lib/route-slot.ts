@@ -101,6 +101,15 @@ export function hasCheckoutForSlot(visits: any[] | undefined, route: any): boole
   return visits.some((v) => v.checkout_at && isVisitOfSlot(v, route));
 }
 
+/**
+ * A rota em que o promotor está agora. Rota de apoio aberta por um colega
+ * também fica 'in_progress', mas não é onde ele está. Mesma regra do /home.
+ */
+export function pickActiveRoute(routes: any[] | undefined, employeeId?: string | null): any | null {
+  const open = (routes || []).filter((r) => r.status === 'in_progress' && !r.executed_by_other);
+  return open.find((r) => employeeId && String(r.executor_id || r.promoter_id) === String(employeeId)) || open[0] || null;
+}
+
 /** 'HH:MM' -> minutos desde a meia-noite. */
 export function hhmmToMinutes(value: unknown): number | null {
   const normalized = normalizeTimeToHHMM(value);

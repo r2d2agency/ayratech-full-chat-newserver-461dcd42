@@ -663,6 +663,35 @@ router.get('/home', authenticatePromotor, async (req, res) => {
     }
 
 
+    // Determine active/next route
+    //
+    // "Ativa" é a rota em andamento. A "próxima" é a rota pendente mais
+    // relevante para AGORA: entre as pendentes, a que já abriu a janela de
+    // check-in (a das 07:00 às 07:00), e não simplesmente a primeira da lista.
+    // Sem isso, a rota das 13:00 "somava" a das 07:00 e o promotor ficava
+    // sem saber qual fazer.
+    //
+    // Rota de apoio aberta pelo titular também está em andamento, mas não é
+    // onde este promotor está. Entre as dele, vale a que ele mesmo abriu.
+    const inProgress = todayRoutes.filter(r => r.status === 'in_progress' && !r.executed_by_other);
+    const activeRoute = inProgress.find(r => String(r.executor_id || r.promoter_id) === String(empId)) || inProgress[0];
+    const pendingAll = todayRoutes.filter(r => r.status === 'scheduled' || r.status === 'confirmed');
+    let nextRoute = null;
+    if (!activeRoute && pendingAll.length) {
+      const nowMinutes = instantToSaoPauloMinutes();
+      const scored = pendingAll.map(r => {
+        const w = computeRouteWindow(r);
+        const opened = w.hasWindow ? nowMinutes >= w.opensAt : true;
+        const notClosed = w.hasWindow ? nowMinutes <= w.closesAt : true;
+        return { route: r, w, rank: opened && notClosed ? 0 : (opened ? 1 : 2), dist: w.hasWindow ? Math.abs(nowMinutes - w.opensAt) : 9999 };
+      });
+      scored.sort((a, b) => a.rank - b.rank || a.dist - b.dist || (a.route.scheduled_time || '').localeCompare(b.route.scheduled_time || ''));
+      nextRoute = scored[0].route;
+    }
+    const completedRoutes = todayRoutes.filter(r => r.status === 'completed');
+    const pendingRoutes = todayRoutes.filter(r => r.status === 'scheduled' || r.status === 'confirmed');
+    const hasRoutesToday = todayRoutes.length > 0;
+
     if (globalDayOff) {
       return res.json({
         employee: employee.rows[0], today_punches: punches.rows,
@@ -717,31 +746,6 @@ router.get('/home', authenticatePromotor, async (req, res) => {
       overtimeRequest = otRes.rows[0] || null;
       hasOvertimeApproval = overtimeRequest?.status === 'aprovado';
     } catch (e) { if (e.code !== '42P01' && e.code !== '42703') throw e; }
-
-    // Determine active/next route
-    //
-    // "Ativa" é a rota em andamento. A "próxima" é a rota pendente mais
-    // relevante para AGORA: entre as pendentes, a que já abriu a janela de
-    // check-in (a das 07:00 às 07:00), e não simplesmente a primeira da lista.
-    // Sem isso, a rota das 13:00 "somava" a das 07:00 e o promotor ficava
-    // sem saber qual fazer.
-    const activeRoute = todayRoutes.find(r => r.status === 'in_progress');
-    const pendingAll = todayRoutes.filter(r => r.status === 'scheduled' || r.status === 'confirmed');
-    let nextRoute = null;
-    if (!activeRoute && pendingAll.length) {
-      const nowMinutes = instantToSaoPauloMinutes();
-      const scored = pendingAll.map(r => {
-        const w = computeRouteWindow(r);
-        const opened = w.hasWindow ? nowMinutes >= w.opensAt : true;
-        const notClosed = w.hasWindow ? nowMinutes <= w.closesAt : true;
-        return { route: r, w, rank: opened && notClosed ? 0 : (opened ? 1 : 2), dist: w.hasWindow ? Math.abs(nowMinutes - w.opensAt) : 9999 };
-      });
-      scored.sort((a, b) => a.rank - b.rank || a.dist - b.dist || (a.route.scheduled_time || '').localeCompare(b.route.scheduled_time || ''));
-      nextRoute = scored[0].route;
-    }
-    const completedRoutes = todayRoutes.filter(r => r.status === 'completed');
-    const pendingRoutes = todayRoutes.filter(r => r.status === 'scheduled' || r.status === 'confirmed');
-    const hasRoutesToday = todayRoutes.length > 0;
 
     res.json({
       employee: employee.rows[0],

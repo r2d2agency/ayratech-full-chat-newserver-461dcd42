@@ -1,6 +1,6 @@
 // Aplica sobre os dados do servidor (ou do cache) o que o promotor já fez no
 // aparelho e ainda não sincronizou. Funções puras.
-import { routeSlotKey, visitSlotKey } from './route-slot.ts';
+import { pickActiveRoute, routeSlotKey, visitSlotKey } from './route-slot.ts';
 
 export interface LocalAction {
   type: 'checkin' | 'pdv_checkout' | 'route_completed' | 'punch';
@@ -67,13 +67,13 @@ export function applyActionsToHome(home: any, actions: LocalAction[]): any {
     punches.push({ id: a.slotKey, punch_type: a.payload?.punch_type, punched_at: a.timestamp, is_offline: true, sync_status: 'pending', _local: true });
   }
   punches.sort((x: any, y: any) => new Date(x.punched_at).getTime() - new Date(y.punched_at).getTime());
-  return { ...home, today_routes: routes, pdv_visits: visits, today_punches: punches, ...summarize(routes) };
+  return { ...home, today_routes: routes, pdv_visits: visits, today_punches: punches, ...summarize(routes, home.employee?.id) };
 }
 
-function summarize(routes: any[]) {
+function summarize(routes: any[], employeeId?: string | null) {
   const pending = routes.filter((r) => ['scheduled', 'confirmed'].includes(r.status));
   return {
-    active_route: routes.find((r) => r.status === 'in_progress') || null,
+    active_route: pickActiveRoute(routes, employeeId),
     next_route: pending[0] || null,
     completed_routes_count: routes.filter((r) => r.status === 'completed').length,
     pending_routes_count: pending.length,
@@ -90,5 +90,5 @@ export function rollHomeToDate(home: any, today: string, cachedRoutes: any[]): a
   const routes = cachedRoutes
     .filter((r) => r?.id && String(r.visit_date || '').slice(0, 10) === today)
     .sort((a, b) => routeSlotKey(a).localeCompare(routeSlotKey(b)));
-  return { ...home, today_routes: routes, pdv_visits: [], today_punches: [], daily_assignment: null, ...summarize(routes) };
+  return { ...home, today_routes: routes, pdv_visits: [], today_punches: [], daily_assignment: null, ...summarize(routes, home.employee?.id) };
 }
