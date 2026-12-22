@@ -3,6 +3,7 @@ import { Sidebar, SIDEBAR_COLLAPSED_WIDTH } from "./Sidebar";
 import { TopBar } from "./TopBar";
 import { MessageNotifications } from "./MessageNotifications";
 import { CRMAlerts } from "./CRMAlerts";
+import { InboundDocsBell } from "@/components/rh/InboundDocsBell";
 import { ConnectionStatusIndicator } from "./ConnectionStatusIndicator";
 import { GroupSecretaryPopup } from "./GroupSecretaryPopup";
 import { PWAUpdateBanner } from "./PWAUpdateBanner";
@@ -56,6 +57,7 @@ export function MainLayout({ children }: MainLayoutProps) {
         <div className="h-5 w-px bg-border" />
         <MessageNotifications />
         <CRMAlerts />
+        <InboundDocsBell />
       </div>
       
       {/* Desktop: margin-left for collapsed sidebar + top bar, Mobile/Tablet: no margin */}

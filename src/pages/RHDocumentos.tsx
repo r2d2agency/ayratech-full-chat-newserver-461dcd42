@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { MainLayout } from "@/components/layout/MainLayout";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -18,6 +19,7 @@ import { FileUploadInput } from "@/components/ui/file-upload-input";
 import { FileText, Send, Search, Megaphone, Loader2, Users, Eye, Globe, Monitor, Smartphone, MapPin, Clock, CheckCircle2 } from "lucide-react";
 import { format } from "date-fns";
 import { resolveMediaUrl } from "@/lib/media";
+import { InboundDocReviewDialog, INBOUND_STATUS, INBOUND_TYPES, isInboundDone } from "@/components/rh/InboundDocReviewDialog";
 
 const STATUS_MAP: Record<string, { label: string; variant: string }> = {
   criado: { label: 'Criado', variant: 'secondary' },
@@ -61,10 +63,18 @@ function mapsLink(lat?: number | string | null, lng?: number | string | null) {
 }
 
 export default function RHDocumentos() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [tab, setTab] = useState("enviados");
+  // O aviso do topo abre direto nos recebidos, mesmo já estando nesta tela.
+  useEffect(() => {
+    if (searchParams.get("aba") !== "recebidos") return;
+    setTab("recebidos");
+    setSearchParams({}, { replace: true });
+  }, [searchParams, setSearchParams]);
   const [showSendDialog, setShowSendDialog] = useState(false);
   const [showNoticeDialog, setShowNoticeDialog] = useState(false);
   const [detailId, setDetailId] = useState<string | null>(null);
+  const [reviewDoc, setReviewDoc] = useState<any>(null);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const { data: deliveries } = useDocumentDeliveries({ status: statusFilter || undefined });
@@ -83,6 +93,7 @@ export default function RHDocumentos() {
   // Send Notice form
   const [noticeForm, setNoticeForm] = useState({ title: '', message: '', employee_ids: [] as string[], type: 'info', sendToAll: false });
 
+  const pendingInbound = (inboundDocs || []).filter((d: any) => !isInboundDone(d.status)).length;
   const activeEmployees = (employees || []).filter((e: any) => e.status === 'ativo');
 
   const DEFAULT_DOC_TYPES = [
@@ -173,7 +184,7 @@ export default function RHDocumentos() {
         <Tabs value={tab} onValueChange={setTab}>
           <TabsList>
             <TabsTrigger value="enviados">Enviados ao Colaborador</TabsTrigger>
-            <TabsTrigger value="recebidos">Recebidos do Colaborador</TabsTrigger>
+            <TabsTrigger value="recebidos">Recebidos do Colaborador{pendingInbound > 0 && ` (${pendingInbound})`}</TabsTrigger>
           </TabsList>
 
           <TabsContent value="enviados" className="space-y-3">
@@ -241,33 +252,41 @@ export default function RHDocumentos() {
                     <TableHead>Status</TableHead>
                     <TableHead>Recebido em</TableHead>
                     <TableHead>Arquivo</TableHead>
+                    <TableHead className="w-[120px]">Ações</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {(inboundDocs || []).map((d: any) => (
                     <TableRow key={d.id}>
-                      <TableCell><Badge variant="outline">{d.category}</Badge></TableCell>
+                      <TableCell><Badge variant="outline">{INBOUND_TYPES[d.category] || d.category}</Badge></TableCell>
                       <TableCell>{d.employee_name}</TableCell>
                       <TableCell>
                         {d.title}
                         {d.observation && <p className="text-xs text-muted-foreground whitespace-pre-wrap">{d.observation}</p>}
                       </TableCell>
-                      <TableCell><Badge variant="outline">{d.status}</Badge></TableCell>
+                      <TableCell><Badge className={INBOUND_STATUS[d.status]?.className || 'bg-muted text-muted-foreground'}>{INBOUND_STATUS[d.status]?.label || d.status}</Badge></TableCell>
                       <TableCell className="text-xs">{parseSafe(d.created_at, 'dd/MM/yy HH:mm')}</TableCell>
                       <TableCell>
                         {resolveMediaUrl(d.file_url)
                           ? <a href={resolveMediaUrl(d.file_url)!} target="_blank" rel="noreferrer" className="text-sm text-primary underline">Abrir</a>
                           : <span className="text-xs text-muted-foreground">Sem arquivo</span>}
                       </TableCell>
+                      <TableCell>
+                        <Button size="sm" variant={isInboundDone(d.status) ? 'outline' : 'default'} className="h-7 text-xs" onClick={() => setReviewDoc(d)}>
+                          <Eye className="h-3.5 w-3.5 mr-1" /> {isInboundDone(d.status) ? 'Ver' : 'Analisar'}
+                        </Button>
+                      </TableCell>
                     </TableRow>
                   ))}
-                  {(inboundDocs || []).length === 0 && <TableRow><TableCell colSpan={6} className="text-center text-muted-foreground py-8">Nenhum documento recebido</TableCell></TableRow>}
+                  {(inboundDocs || []).length === 0 && <TableRow><TableCell colSpan={7} className="text-center text-muted-foreground py-8">Nenhum documento recebido</TableCell></TableRow>}
                 </TableBody>
               </Table>
             </Card>
           </TabsContent>
         </Tabs>
       </div>
+
+      <InboundDocReviewDialog doc={reviewDoc} onClose={() => setReviewDoc(null)} />
 
       {/* Send Document Dialog */}
       <Dialog open={showSendDialog} onOpenChange={setShowSendDialog}>

@@ -1,4 +1,5 @@
-import { useState, useMemo, useCallback, useRef } from "react";
+import { useState, useMemo, useCallback, useEffect, useRef } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Cake } from "lucide-react";
 import { MainLayout } from "@/components/layout/MainLayout";
 import { useRhDashboard, useEmployees, useCreateVacation, useCreateMedicalCertificate, useValidateMedicalCertificate, useMedicalCertificates, useVacations, useFacialAlerts } from "@/hooks/use-rh";
@@ -17,6 +18,8 @@ import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
 import { useUpload } from "@/hooks/use-upload";
 import { useInboundDocumentsRH } from "@/hooks/use-promotor";
+import { InboundDocReviewDialog, useProcessInboundDocument, isInboundDone } from "@/components/rh/InboundDocReviewDialog";
+import { InboundDocList, usePendingInboundDocs } from "@/components/rh/InboundDocsBell";
 import { resolveMediaUrl } from "@/lib/media";
 import {
   LayoutDashboard, AlertTriangle, Clock, UserX, Palmtree, FileText,
@@ -75,6 +78,7 @@ const CERT_EMPTY = {
   employee_id: "", doctor_name: "", doctor_crm: "", cid_code: "",
   healthcare_unit: "", absence_start: "", absence_end: "", absence_days: 0,
   absence_hours: "", is_partial: false, document_url: "", notes: "",
+  inbound_id: "", // documento enviado pelo colaborador que deu origem ao atestado
 };
 
 export default function RHDashboard() {
@@ -105,7 +109,15 @@ export default function RHDashboard() {
   const createVacation = useCreateVacation();
   const createCert = useCreateMedicalCertificate();
   const validateCert = useValidateMedicalCertificate();
-  const { data: inboundDocs = [] } = useInboundDocumentsRH();
+  const { data: inboundDocs = [], isFetched: inboundFetched } = useInboundDocumentsRH();
+  const pendingDocs = usePendingInboundDocs();
+  // Quem enviou já marcou "Atestado": vai direto para os atestados pendentes.
+  const pendingCertDocs = pendingDocs.filter((d: any) => d.category === "atestado");
+  const otherPendingDocs = pendingDocs.filter((d: any) => d.category !== "atestado");
+  const [reviewDoc, setReviewDoc] = useState<any>(null);
+  const processInbound = useProcessInboundDocument();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [savingCert, setSavingCert] = useState(false);
   const { data: facialAlerts = [] } = useFacialAlerts();
 
   const filteredEmpVac = useMemo(() => {
@@ -211,10 +223,33 @@ export default function RHDashboard() {
     }
   }, []);
 
-  const handleSelectInboundDoc = useCallback((docUrl: string) => {
-    setCertField("document_url", docUrl);
+  const handleSelectInboundDoc = useCallback((docUrl: string, docId: string) => {
+    setCertForm((p: any) => ({ ...p, document_url: docUrl, inbound_id: docId }));
     analyzeWithAI(docUrl);
   }, [analyzeWithAI]);
+
+  // Veio de Documentos > Recebidos: abre o lançamento com a pessoa e o arquivo.
+  const inboundParam = searchParams.get("documento");
+  useEffect(() => {
+    if (!inboundParam || !inboundFetched) return;
+    setSearchParams({}, { replace: true });
+    // Um documento recém-chegado pode estar só na lista de pendentes.
+    const doc = [...(inboundDocs as any[]), ...pendingDocs].find((d) => d.id === inboundParam);
+    if (!doc || isInboundDone(doc.status)) {
+      toast({ title: doc ? "Este documento já foi tratado" : "Documento não encontrado", variant: "destructive" });
+      return;
+    }
+    setActiveTab("certificates");
+    setCrmValidation(null);
+    setCertForm({ ...CERT_EMPTY, employee_id: doc.employee_id, document_url: doc.file_url || "", notes: doc.observation || "", inbound_id: doc.id });
+    setCertDialog(true);
+    if (doc.file_url) analyzeWithAI(doc.file_url);
+  }, [inboundParam, inboundFetched, inboundDocs, pendingDocs, setSearchParams, analyzeWithAI, toast]);
+
+  // O mesmo atestado pode ter sido enviado mais de uma vez.
+  const overlappingCert = (allCerts as any[]).find((c) => certForm.employee_id && c.employee_id === certForm.employee_id
+    && !c.rejection_reason && certForm.absence_start && certForm.absence_end
+    && String(c.absence_start).slice(0, 10) <= certForm.absence_end && String(c.absence_end).slice(0, 10) >= certForm.absence_start);
 
   const overtimePendingCount = useOvertimePendingCount();
   const summary = dashboard?.summary || {};
@@ -299,16 +334,39 @@ export default function RHDashboard() {
     } catch (err: any) { toast({ title: "Erro ao registrar férias", description: err?.message, variant: "destructive" }); }
   };
 
-  const handleSaveCert = async () => {
+  const handleSaveCert = async (approve: boolean) => {
     if (!certForm.employee_id || !certForm.absence_start || !certForm.absence_end) {
       toast({ title: "Preencha colaborador e datas", variant: "destructive" }); return;
     }
+    if (certForm.absence_end < certForm.absence_start) {
+      toast({ title: "O fim do afastamento é antes do início", variant: "destructive" }); return;
+    }
+    const { inbound_id, ...payload } = certForm;
+    setSavingCert(true);
     try {
-      await createCert.mutateAsync(certForm);
-      toast({ title: "Atestado registrado!", description: "Falta aprovar: abra o atestado na lista e toque em Aprovar para abonar o ponto." });
+      let cert: any;
+      try { cert = await createCert.mutateAsync(payload); }
+      catch { toast({ title: "Erro ao registrar atestado", variant: "destructive" }); return; }
+      // Daqui em diante o atestado existe: fechar evita registrar de novo.
       setCertDialog(false);
       setCertForm({ ...CERT_EMPTY });
-    } catch { toast({ title: "Erro ao registrar atestado", variant: "destructive" }); }
+      let approved = false;
+      if (approve) {
+        try { await validateCert.mutateAsync({ id: cert.id, validated: true, rejection_reason: null }); approved = true; } catch { /* avisado abaixo */ }
+      }
+      let docOk = true;
+      if (inbound_id) {
+        try { await processInbound.mutateAsync({ id: inbound_id, status: "aprovado" }); } catch { docOk = false; }
+      }
+      toast({
+        title: approved ? "Atestado registrado e ponto abonado!" : "Atestado registrado!",
+        description: [
+          !approved && "Falta aprovar: abra o atestado na lista e toque em Aprovar para abonar o ponto.",
+          !docOk && "O documento recebido continua como pendente: arquive em Documentos > Recebidos.",
+        ].filter(Boolean).join(" ") || undefined,
+        variant: approve && !approved ? "destructive" : undefined,
+      });
+    } finally { setSavingCert(false); }
   };
 
   const handleValidateCert = async (approved: boolean) => {
@@ -341,7 +399,7 @@ export default function RHDashboard() {
         </div>
 
         {/* Summary Cards */}
-        <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
+        <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3">
           {[
             { label: "Ativos", value: summary.total_active || 0, icon: Users, color: "text-green-600" },
             { label: "Em Férias", value: summary.on_vacation || 0, icon: Palmtree, color: "text-blue-600" },
@@ -349,6 +407,7 @@ export default function RHDashboard() {
             { label: "Atrasados Hoje", value: lateArrivals.length, icon: Clock, color: "text-orange-600" },
             { label: "Ausentes Hoje", value: absencesToday.length, icon: UserX, color: "text-red-600" },
             { label: "HE Pendentes", value: overtimePendingCount, icon: ShieldAlert, color: "text-purple-600" },
+            { label: "Docs Recebidos", value: pendingDocs.length, icon: FileText, color: "text-blue-600" },
           ].map(s => (
             <Card key={s.label}>
               <CardContent className="p-4 flex items-center gap-3">
@@ -369,7 +428,9 @@ export default function RHDashboard() {
               HE {overtimePendingCount > 0 && <Badge variant="destructive" className="text-[10px] px-1.5 py-0 h-4 min-w-4">{overtimePendingCount}</Badge>}
             </TabsTrigger>
             <TabsTrigger value="vacations">Férias</TabsTrigger>
-            <TabsTrigger value="certificates">Atestados</TabsTrigger>
+            <TabsTrigger value="certificates" className="gap-1">
+              Atestados {pendingCertDocs.length > 0 && <Badge variant="destructive" className="text-[10px] px-1.5 py-0 h-4 min-w-4">{pendingCertDocs.length}</Badge>}
+            </TabsTrigger>
             <TabsTrigger value="documents">Documentos</TabsTrigger>
           </TabsList>
 
@@ -467,6 +528,20 @@ export default function RHDashboard() {
                 </CardContent>
               </Card>
 
+              {/* Documentos enviados pelos colaboradores */}
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm flex items-center gap-2">
+                    <FileText className="h-4 w-4 text-blue-600" /> Outros Documentos Recebidos
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  {otherPendingDocs.length === 0
+                    ? <p className="text-sm text-muted-foreground py-4 text-center">Nenhum documento aguardando</p>
+                    : <div className="max-h-48 overflow-y-auto"><InboundDocList docs={otherPendingDocs} onSelect={setReviewDoc} /></div>}
+                </CardContent>
+              </Card>
+
               {/* Pending Certificates */}
               <Card>
                 <CardHeader className="pb-2">
@@ -475,7 +550,10 @@ export default function RHDashboard() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  {pendingCerts.length === 0 ? (
+                  {pendingCertDocs.length > 0 && (
+                    <div className="mb-2 max-h-48 overflow-y-auto"><InboundDocList docs={pendingCertDocs} onSelect={setReviewDoc} /></div>
+                  )}
+                  {pendingCerts.length === 0 && pendingCertDocs.length > 0 ? null : pendingCerts.length === 0 ? (
                     <p className="text-sm text-muted-foreground py-4 text-center">Nenhum atestado pendente</p>
                   ) : (
                     <div className="space-y-2 max-h-48 overflow-y-auto">
@@ -676,6 +754,16 @@ export default function RHDashboard() {
 
           {/* CERTIFICATES TAB */}
           <TabsContent value="certificates" className="space-y-4 mt-4">
+            {pendingCertDocs.length > 0 && (
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm flex items-center gap-2">
+                    <Stethoscope className="h-4 w-4 text-blue-600" /> Enviados pelos colaboradores, aguardando aceite
+                  </CardTitle>
+                </CardHeader>
+                <CardContent><div className="max-h-64 overflow-y-auto"><InboundDocList docs={pendingCertDocs} onSelect={setReviewDoc} /></div></CardContent>
+              </Card>
+            )}
             <div className="flex flex-wrap items-end gap-2">
               <div className="min-w-44 flex-1">
                 <Label>Colaborador</Label>
@@ -846,6 +934,8 @@ export default function RHDashboard() {
         </DialogContent>
       </Dialog>
 
+      <InboundDocReviewDialog doc={reviewDoc} onClose={() => setReviewDoc(null)} />
+
       {/* MEDICAL CERTIFICATE DIALOG */}
       <Dialog open={certDialog} onOpenChange={setCertDialog}>
         <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
@@ -926,7 +1016,7 @@ export default function RHDashboard() {
                 <div className="mt-1 flex items-center gap-2 p-3 border rounded-lg bg-muted/30">
                   <FileText className="h-5 w-5 text-primary shrink-0" />
                   <span className="text-sm truncate flex-1">{certForm.document_url.split('/').pop()}</span>
-                  <Button variant="ghost" size="sm" onClick={() => setCertField("document_url", "")} className="text-muted-foreground hover:text-destructive h-7 px-2">
+                  <Button variant="ghost" size="sm" onClick={() => setCertForm((p: any) => ({ ...p, document_url: "", inbound_id: "" }))} className="text-muted-foreground hover:text-destructive h-7 px-2">
                     <XCircle className="h-4 w-4" />
                   </Button>
                 </div>
@@ -963,7 +1053,7 @@ export default function RHDashboard() {
                         key={doc.id}
                         type="button"
                         className="w-full flex items-center gap-2 p-2 rounded-md border text-left text-sm hover:bg-muted/50 transition-colors"
-                        onClick={() => doc.file_url && handleSelectInboundDoc(doc.file_url)}
+                        onClick={() => doc.file_url && handleSelectInboundDoc(doc.file_url, isInboundDone(doc.status) ? "" : doc.id)}
                       >
                         <FileUp className="h-4 w-4 text-primary shrink-0" />
                         <span className="truncate flex-1">{doc.title || doc.category}</span>
@@ -976,13 +1066,20 @@ export default function RHDashboard() {
             </div>
             <div><Label>Observações</Label><Textarea value={certForm.notes} onChange={e => setCertField("notes", e.target.value)} rows={2} /></div>
             <div className="p-3 bg-blue-50 dark:bg-blue-950/20 rounded-lg text-xs text-blue-700 dark:text-blue-300">
-              <strong>O ponto só é abonado depois da aprovação:</strong> registre o atestado, abra-o na lista e toque em "Aprovar". Se a pessoa bateu ponto no dia, as horas trabalhadas continuam valendo e o restante da jornada é abonado.
+              <strong>"Registrar e abonar"</strong> já libera o ponto. <strong>"Só registrar"</strong> deixa o atestado pendente, para aprovar depois na lista. Se a pessoa bateu ponto no dia, as horas trabalhadas continuam valendo e o restante da jornada é abonado.
             </div>
           </div>
-          <div className="flex justify-end gap-2 mt-4">
-            <Button variant="outline" onClick={() => setCertDialog(false)}>Cancelar</Button>
-            <Button onClick={handleSaveCert} disabled={createCert.isPending}>
-              {createCert.isPending ? "Salvando..." : "Registrar"}
+          {overlappingCert && (
+            <div className="mt-3 flex items-start gap-2 p-3 rounded-lg border border-yellow-500/40 bg-yellow-500/10 text-xs">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-yellow-600" />
+              <span>Já existe um atestado desta pessoa de {safeFormat(overlappingCert.absence_start, "dd/MM/yyyy")} a {safeFormat(overlappingCert.absence_end, "dd/MM/yyyy")}. Confira se não é o mesmo.</span>
+            </div>
+          )}
+          <div className="flex flex-wrap justify-end gap-2 mt-4">
+            <Button variant="ghost" onClick={() => setCertDialog(false)}>Cancelar</Button>
+            <Button variant="outline" onClick={() => handleSaveCert(false)} disabled={savingCert || isAnalyzing}>Só registrar</Button>
+            <Button onClick={() => handleSaveCert(true)} disabled={savingCert || isAnalyzing}>
+              {savingCert ? "Salvando..." : "Registrar e abonar"}
             </Button>
           </div>
         </DialogContent>

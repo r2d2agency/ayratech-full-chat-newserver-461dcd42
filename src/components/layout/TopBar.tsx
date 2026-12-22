@@ -12,6 +12,7 @@ import { MessageNotifications } from "./MessageNotifications";
 import { CRMAlerts } from "./CRMAlerts";
 import { ConnectionStatusIndicator } from "./ConnectionStatusIndicator";
 import { GlobalSearch } from "./GlobalSearch";
+import { InboundDocsBell } from "@/components/rh/InboundDocsBell";
 import { OvertimeRequestsPanel, useOvertimePendingCount } from "@/components/rh/OvertimeRequestsPanel";
 
 function getGreeting(hour: number): { text: string; icon: typeof Sun } {
@@ -82,6 +83,9 @@ export function TopBar() {
 
         {/* CRM Lead Alerts */}
         <CRMAlerts />
+
+        {/* Documentos enviados pelos colaboradores */}
+        <InboundDocsBell />
 
         {/* Overtime Notifications */}
         {overtimePendingCount > 0 && (

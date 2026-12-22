@@ -2477,6 +2477,8 @@ router.get('/rh/document-deliveries/:id', async (req, res) => {
 // =============================================
 // RH: INBOUND DOCUMENTS (do colaborador)
 // =============================================
+const INBOUND_CATEGORIES = ['atestado', 'comprovante', 'documento_pessoal', 'recibo', 'relatorio', 'solicitacao', 'outro', 'geral'];
+
 router.get('/rh/inbound-documents', async (req, res) => {
   try {
     const orgId = req.query.org_id || (await query(`SELECT organization_id, brand_id FROM organization_members WHERE user_id = $1 LIMIT 1`, [req.userId])).rows[0]?.organization_id;
@@ -2490,20 +2492,62 @@ router.get('/rh/inbound-documents', async (req, res) => {
   } catch (err) { res.status(500).json({ error: 'Erro' }); }
 });
 
+// O colaborador pode escolher o tipo errado: o RH corrige enquanto não foi tratado.
+router.put('/rh/inbound-documents/:id/category', async (req, res) => {
+  try {
+    const { category } = req.body;
+    if (!INBOUND_CATEGORIES.includes(category)) return res.status(400).json({ error: 'Tipo de documento inválido' });
+    const result = await query(
+      `UPDATE rh_inbound_documents SET category = $2, updated_at = NOW()
+       WHERE id = $1 AND status NOT IN ('aprovado','recusado','concluido')
+         AND organization_id IN (SELECT organization_id FROM organization_members WHERE user_id = $3::uuid)
+       RETURNING *`,
+      [req.params.id, category, req.userId]
+    );
+    if (!result.rows[0]) return res.status(404).json({ error: 'Documento não encontrado ou já tratado' });
+    res.json(result.rows[0]);
+  } catch (err) {
+    logError('rh.inbound-doc.category', err);
+    res.status(500).json({ error: 'Erro ao trocar o tipo do documento' });
+  }
+});
+
 router.put('/rh/inbound-documents/:id', async (req, res) => {
   try {
     const { status, process_notes } = req.body;
+    if (!['lido', 'em_analise', 'aprovado', 'recusado', 'concluido'].includes(status)) {
+      return res.status(400).json({ error: 'Status inválido' });
+    }
+    // Só documentos da empresa de quem está logado.
     const result = await query(
-      `UPDATE rh_inbound_documents SET status = $2, process_notes = $3,
-        read_by = CASE WHEN $2 IN ('lido','em_analise','aprovado','recusado','concluido') THEN COALESCE(read_by, $4::uuid) ELSE read_by END,
-        read_at = CASE WHEN $2 IN ('lido','em_analise','aprovado','recusado','concluido') THEN COALESCE(read_at, NOW()) ELSE read_at END,
-        processed_by = CASE WHEN $2 IN ('aprovado','recusado','concluido') THEN $4::uuid ELSE processed_by END,
-        processed_at = CASE WHEN $2 IN ('aprovado','recusado','concluido') THEN NOW() ELSE processed_at END,
-        updated_at = NOW() WHERE id = $1 RETURNING *`,
-      [req.params.id, status, process_notes, req.userId]
+      `UPDATE rh_inbound_documents SET status = $2::varchar, process_notes = $3::text,
+        read_by = COALESCE(read_by, $4::uuid),
+        read_at = COALESCE(read_at, NOW()),
+        processed_by = CASE WHEN $5::boolean THEN $4::uuid ELSE processed_by END,
+        processed_at = CASE WHEN $5::boolean THEN NOW() ELSE processed_at END,
+        updated_at = NOW()
+       WHERE id = $1 AND organization_id IN (SELECT organization_id FROM organization_members WHERE user_id = $4::uuid)
+       RETURNING *`,
+      [req.params.id, status, process_notes || null, req.userId, ['aprovado', 'recusado', 'concluido'].includes(status)]
     );
-    res.json(result.rows[0]);
-  } catch (err) { res.status(500).json({ error: 'Erro' }); }
+    const doc = result.rows[0];
+    if (!doc) return res.status(404).json({ error: 'Documento não encontrado' });
+    if (status === 'aprovado' || status === 'recusado') {
+      const name = doc.title || doc.category;
+      try {
+        await query(
+          `INSERT INTO collaborator_notifications (organization_id, employee_id, title, message, type, reference_type, reference_id)
+           VALUES ($1, $2, $3, $4, 'document', 'inbound', $5)`,
+          [doc.organization_id, doc.employee_id, status === 'aprovado' ? 'Documento aceito pelo RH' : 'Documento recusado pelo RH',
+            status === 'recusado' && process_notes ? `${name}: ${process_notes}` : name, doc.id]
+        );
+      } catch (e) { logError('rh.inbound-doc.notify', e); }
+    }
+    res.json(doc);
+  } catch (err) {
+    logError('rh.inbound-doc.update', err);
+    res.status(500).json({ error: 'Erro ao atualizar o documento' });
+  }
 });
 
 // =============================================
