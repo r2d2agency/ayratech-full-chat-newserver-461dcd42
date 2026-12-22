@@ -1,11 +1,11 @@
-import { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode, useSyncExternalStore } from 'react';
 import { db, type PendingApiCall, type PendingUpload, reopenOfflineDb } from '@/lib/offline-db';
 import { api, API_URL, getAuthToken } from '@/lib/api';
 
 import { logger } from '@/lib/logger';
 import { onlineManager } from '@tanstack/react-query';
 import { forgetLocalEvidence } from '@/lib/route-evidence';
-import { MAX_API_ATTEMPTS, classifyFailure, findBlockingCall, isTerminalCall } from '@/lib/offline-queue-rules';
+import { MAX_API_ATTEMPTS, classifyFailure, findBlockingCall, isTerminalCall, uploadDepsOf, withoutPhoto } from '@/lib/offline-queue-rules';
 import { clearActionForCall } from '@/lib/offline-actions';
 import { currentPromotorId, decodePromotorToken, invalidatePromotorSession, isPromotorTokenExpired, queuedItemOwner, tokenForQueuedItem } from '@/lib/promotor-session';
 
@@ -132,6 +132,30 @@ async function resetStuckUploads(force = false, accountKey: string | null = getC
         }).catch(() => {});
       }
     }
+  }
+}
+
+/**
+ * A foto não existe mais no aparelho (descartada ou ilegível). Sem isto o envio
+ * que dependia dela ficava "aguardando foto" para sempre, contando como pendente
+ * e segurando a conclusão da rota. Na foto de categoria, a tela volta a pedir.
+ */
+async function releaseCallsOfMissingPhoto(localId: string) {
+  const calls = (await db.pending_api_calls.toArray()).filter((c) => !isTerminalCall(c) && uploadDepsOf(c).includes(localId));
+  for (const call of calls) {
+    const m = call.url.match(/\/promotor\/routes\/([^/]+)\/categories\/([^/]+)\/(photo|after-photo)$/);
+    if (m) {
+      const rest = withoutPhoto(call, localId);
+      if (rest) { await db.pending_api_calls.update(call.id!, { ...rest, status: 'pending', error: undefined }); continue; }
+      await db.pending_api_calls.delete(call.id!);
+      await forgetLocalEvidence(m[1], [{ kind: m[3] === 'photo' ? 'before' : 'after', category_id: m[2], route_brand_id: call.body?.route_brand_id || null }]);
+      continue;
+    }
+    await db.pending_api_calls.update(call.id!, {
+      status: 'failed',
+      attempts: MAX_API_ATTEMPTS,
+      error: 'A foto deste envio não está mais no aparelho. Registre novamente. (não será reenviado automaticamente)',
+    });
   }
 }
 
@@ -272,15 +296,31 @@ function useConnectivity() {
 // A lógica completa fica aqui, numa função interna — useOfflineSync() (a API
 // pública, no fim do arquivo) só decide se cria uma instância nova ou reusa
 // a instância compartilhada do OfflineSyncProvider.
+// Uma trava só para o app inteiro. A tela da rota, o cabeçalho e cada troca de
+// tela criam uma instância deste hook; com a trava em cada uma, elas rodavam
+// juntas, devolviam à fila o que a outra estava enviando e mandavam tudo em
+// dobro (409 "já está sendo processada" e fotos que nunca terminavam).
+const syncingRef = { current: false };
+const syncProgressAtRef = { current: 0 };
+const syncRunRef = { current: 0 };
+const rerunRef: { current: false | 'auto' | 'force' } = { current: false };
+
+type SyncView = { isSyncing: boolean; progress: { total: number; done: number; failed: number } };
+let syncView: SyncView = { isSyncing: false, progress: { total: 0, done: 0, failed: 0 } };
+const syncViewListeners = new Set<() => void>();
+const showSync = (next: Partial<SyncView>) => {
+  syncView = { ...syncView, ...next };
+  syncViewListeners.forEach((l) => l());
+};
+const setIsSyncing = (isSyncing: boolean) => showSync({ isSyncing });
+const setSyncProgress = (p: SyncView['progress'] | ((prev: SyncView['progress']) => SyncView['progress'])) =>
+  showSync({ progress: typeof p === 'function' ? p(syncView.progress) : p });
+const subscribeSyncView = (l: () => void) => { syncViewListeners.add(l); return () => { syncViewListeners.delete(l); }; };
+
 function useOfflineSyncState() {
+  const { isSyncing, progress: syncProgress } = useSyncExternalStore(subscribeSyncView, () => syncView);
   const { isOnline, markOnline } = useConnectivity();
-  const [isSyncing, setIsSyncing] = useState(false);
   // Último avanço da sincronização em curso (para detectar uma rodada travada).
-  const syncProgressAtRef = useRef(0);
-  const syncRunRef = useRef(0);
-  const [syncProgress, setSyncProgress] = useState<{ total: number; done: number; failed: number }>({ total: 0, done: 0, failed: 0 });
-  const syncingRef = useRef(false);
-  const rerunRef = useRef(false);
   const [localFileUrls, setLocalFileUrls] = useState<Record<string, string>>({});
   const urlsToRevoke = useRef<Set<string>>(new Set());
 
@@ -332,7 +372,7 @@ function useOfflineSyncState() {
       const stalled = Date.now() - syncProgressAtRef.current > SYNC_STALL_MS;
       if (!stalled) {
         // Entrou item novo durante o envio: roda de novo ao terminar.
-        rerunRef.current = true;
+        rerunRef.current = force || rerunRef.current === 'force' ? 'force' : 'auto';
         return;
       }
       // A rodada anterior ficou presa (o iPhone suspendeu uma conexão): começa
@@ -414,7 +454,11 @@ function useOfflineSyncState() {
 
     // 1. Process Uploads (concorrência limitada — #5)
     const UPLOAD_CONCURRENCY = 3;
+    // Com muitas fotos e internet lenta, os checklists só saíam depois de tentar
+    // todas elas. Agora vai em partes: algumas fotos, os envios já prontos, e segue.
+    const UPLOADS_PER_ROUND = 6;
     let networkDown = false;
+    let slowNetwork = false;
     const processOneUpload = async (upload: typeof pendingUploads[number]) => {
       try {
         // Claim atômico: só processa se ainda estiver 'pending'.
@@ -557,6 +601,9 @@ function useOfflineSyncState() {
           });
           return;
         }
+        // Falhou, mas a rodada anda: não é uma sincronização travada.
+        progressed();
+        if (typeof err?.status !== 'number') slowNetwork = true;
         const attempts = (upload.attempts || 0) + 1;
         // Só desiste sozinho quando o servidor recusa a foto (4xx). Falha de
         // rede ou do servidor continua tentando, no máximo a cada 5 minutos —
@@ -583,11 +630,15 @@ function useOfflineSyncState() {
     };
 
     // Processa em "lotes" do tamanho de UPLOAD_CONCURRENCY
-    for (let i = 0; i < pendingUploads.length; i += UPLOAD_CONCURRENCY) {
-      if (networkDown) break;
-      const slice = pendingUploads.slice(i, i + UPLOAD_CONCURRENCY);
+    // Depois de uma falha de conexão, uma foto por vez: três juntas dividiam a
+    // internet fraca e nenhuma terminava dentro do tempo.
+    let sent = 0;
+    while (sent < pendingUploads.length && sent < UPLOADS_PER_ROUND && !networkDown) {
+      const slice = pendingUploads.slice(sent, sent + (slowNetwork ? 1 : UPLOAD_CONCURRENCY));
+      sent += slice.length;
       await Promise.all(slice.map(processOneUpload));
     }
+    if (!networkDown && sent < pendingUploads.length) rerunRef.current ||= 'auto';
 
 
     // Refresh pending calls list since we might have updated them
@@ -639,11 +690,19 @@ function useOfflineSyncState() {
           return obj;
         };
 
-        const dependencyIds = call.dependsOnUploadIds?.length
-          ? call.dependsOnUploadIds
-          : (call.dependsOnUploadId ? [call.dependsOnUploadId] : []);
-        const missingDependencies = dependencyIds.filter(localId => !mappingMap.has(localId));
+        const missingDependencies = uploadDepsOf(call).filter(localId => !mappingMap.has(localId));
         if (missingDependencies.length > 0) {
+          let gone = false;
+          for (const localId of missingDependencies) {
+            // Nesta ordem: o envio grava o mapeamento antes de apagar a foto.
+            if (await db.pending_uploads.where('localId').equals(localId).count()) continue;
+            if (await db.upload_mappings.get(localId)) continue;
+            logger.warn('[OfflineSync] Foto do envio não existe mais no aparelho', { url: call.url, localId });
+            await db.pending_api_calls.update(call.id!, { status: 'pending' });
+            await releaseCallsOfMissingPhoto(localId);
+            gone = true;
+          }
+          if (gone) { rerunRef.current ||= 'auto'; continue; }
           await db.pending_api_calls.update(call.id!, { status: 'pending', error: `Aguardando ${missingDependencies.length} foto(s) da operação.` });
           continue;
         }
@@ -981,9 +1040,10 @@ function useOfflineSyncState() {
         syncingRef.current = false;
         setIsSyncing(false);
       }
-      if (rerunRef.current) {
+      if (rerunRef.current && !syncingRef.current) {
+        const again = rerunRef.current;
         rerunRef.current = false;
-        setTimeout(() => void syncRef.current?.(), 100);
+        setTimeout(() => void syncRef.current?.({ force: again === 'force' }), 100);
       }
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('offline-sync-finished'));
@@ -1119,15 +1179,7 @@ function useOfflineSyncState() {
     const upload = await db.pending_uploads.where('localId').equals(localId).first();
     if (upload?.id) await db.pending_uploads.delete(upload.id);
 
-    const stuckCalls = await db.pending_api_calls.where('dependsOnUploadId').equals(localId).toArray();
-    for (const call of stuckCalls) {
-      if (!call.id) continue;
-      await db.pending_api_calls.update(call.id, {
-        status: 'failed',
-        attempts: MAX_API_ATTEMPTS,
-        error: 'Foto descartada pelo usuário — registre novamente. (não será reenviado automaticamente)',
-      }).catch(() => {});
-    }
+    await releaseCallsOfMissingPhoto(localId);
   }, []);
 
   const retryFailedApiCall = useCallback(async (id: number) => {

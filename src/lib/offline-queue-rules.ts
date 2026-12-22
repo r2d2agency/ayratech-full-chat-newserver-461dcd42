@@ -24,6 +24,27 @@ export function isTerminalCall(call: QueueItem): boolean {
     ((call.attempts || 0) >= MAX_API_ATTEMPTS || !!call.error?.includes(TERMINAL_MARKER));
 }
 
+/** Fotos (localId) de que a chamada depende, no formato novo ou no antigo. */
+export const uploadDepsOf = (call: { dependsOnUploadIds?: string[]; dependsOnUploadId?: string }): string[] =>
+  call.dependsOnUploadIds?.length ? call.dependsOnUploadIds : (call.dependsOnUploadId ? [call.dependsOnUploadId] : []);
+
+/**
+ * Tira do envio uma foto que não existe mais no aparelho. Devolve null quando
+ * não sobra foto nenhuma: a chamada não tem mais o que enviar.
+ */
+export function withoutPhoto(call: { body?: any; dependsOnUploadIds?: string[]; dependsOnUploadId?: string }, localId: string) {
+  const ref = `local-file://${localId}`;
+  const body = call.body || {};
+  const all: string[] = Array.isArray(body.photos) && body.photos.length ? body.photos : (body.photo_url ? [body.photo_url] : []);
+  const photos = all.filter((p) => p !== ref && p !== localId);
+  if (!photos.length) return null;
+  return {
+    body: { ...body, photos, photo_url: photos[0] },
+    dependsOnUploadIds: uploadDepsOf(call).filter((d) => d !== localId),
+    dependsOnUploadId: undefined,
+  };
+}
+
 export type FailureKind = 'network' | 'auth' | 'already_done' | 'retry' | 'rejected';
 
 /** Decide o que fazer com uma chamada da fila que falhou. */

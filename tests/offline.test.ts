@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyFailure, findBlockingCall, isTerminalCall, TERMINAL_MARKER } from '../src/lib/offline-queue-rules.ts';
+import { classifyFailure, findBlockingCall, isTerminalCall, TERMINAL_MARKER, uploadDepsOf, withoutPhoto } from '../src/lib/offline-queue-rules.ts';
 import { applyActionsToHome, rollHomeToDate } from '../src/lib/offline-overlay.ts';
 import { currentPromotorId, isPromotorTokenExpired, shouldRenewPromotorToken, tokenForQueuedItem } from '../src/lib/promotor-session.ts';
 // @ts-ignore módulo JS do backend
@@ -127,4 +127,15 @@ test('login é renovado com mais de um dia de uso', () => {
   assert.equal(shouldRenewPromotorToken(jwt({ iat: s - 3600, exp: s + 30 * d }), now), false);
   assert.equal(shouldRenewPromotorToken(jwt({ iat: s - 31 * d, exp: s - d }), now), false);
   assert.equal(shouldRenewPromotorToken(null, now), false);
+});
+
+test('foto que sumiu do aparelho sai do envio sem levar as outras', () => {
+  const call = { body: { route_brand_id: 'm', photo_url: 'local-file://a', photos: ['local-file://a', 'https://x/b.jpg'] }, dependsOnUploadIds: ['a', 'b'] };
+  const rest = withoutPhoto(call, 'a')!;
+  assert.deepEqual(rest.body, { route_brand_id: 'm', photo_url: 'https://x/b.jpg', photos: ['https://x/b.jpg'] });
+  assert.deepEqual(rest.dependsOnUploadIds, ['b']);
+  // Era a única: não há mais o que enviar.
+  assert.equal(withoutPhoto({ body: { photo_url: 'local-file://a', photos: ['local-file://a'] } }, 'a'), null);
+  assert.deepEqual(uploadDepsOf({ dependsOnUploadId: 'x' }), ['x']);
+  assert.deepEqual(uploadDepsOf({}), []);
 });

@@ -46,7 +46,7 @@ export function SyncDiagnosticPanel() {
   const totalPending = pendingUploads + pendingCalls;
   const recentFailures = [
     ...failedUploads.slice(0, 3).map((item: any) => ({
-      id: `upload-${item.id}`,
+      id: `upload-${item.localId}`,
       type: 'Upload de foto',
       label: item.fileName || item.localId || 'arquivo',
       error: item.error || 'Falha no upload',

@@ -1,6 +1,7 @@
 import { useLiveQuery } from "dexie-react-hooks";
 import { db } from "@/lib/offline-db";
 import { useOfflineSync } from "@/hooks/use-offline-sync";
+import { uploadDepsOf } from "@/lib/offline-queue-rules";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -35,7 +36,7 @@ export function PhotoSyncGallery() {
   const pendingPhotoCalls = useLiveQuery(
     async () => {
       const calls = await db.pending_api_calls.toArray();
-      return calls.filter((call) => !!call.dependsOnUploadId).length;
+      return calls.filter((call) => uploadDepsOf(call).length > 0).length;
     },
     [],
     0,
