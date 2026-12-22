@@ -31,8 +31,11 @@ import { useLiveQuery } from "dexie-react-hooks";
 import { getPosition, getPositionNear } from "@/lib/get-position";
 import { AppUpdateNotice } from "@/components/promotor/AppUpdateNotice";
 import { recordLocalAction } from "@/lib/offline-actions";
-import { applyActionsToRoute, type LocalAction } from "@/lib/offline-overlay";
+import { applyActionsToRoute, saoPauloDate, type LocalAction } from "@/lib/offline-overlay";
 import { preloadPromotorRoutes } from "@/lib/offline-preload";
+import { MyPdvs, useMyPdvs } from "@/components/promotor/MyPdvs";
+import { buildChosenRoute, type ChosenRoute, type PdvRow } from "@/lib/my-pdvs";
+import { newUuid } from "@/lib/new-uuid";
 import { waitForUploadedPhoto } from "@/lib/uploaded-photo";
 import { cn } from "@/lib/utils";
 import { evaluatePunchGate, usePunchCheckinConfig } from "@/lib/punch-gate";
@@ -187,6 +190,10 @@ export default function PromotorHome() {
   const [punchGeoError, setPunchGeoError] = useState<{ title: string; message: string; details: any } | null>(null);
   const [pdvCheckinGeoError, setPdvCheckinGeoError] = useState<{ title: string; message: string; details: any } | null>(null);
   const pdvCheckinRunningRef = useRef(false);
+  // Loja escolhida em "Meus PDVs" que ainda não virou rota (só vira no check-in).
+  const chosenRef = useRef<ChosenRoute | null>(null);
+  const [openingPdv, setOpeningPdv] = useState<string | null>(null);
+  const { data: myPdvs } = useMyPdvs();
   const queryClient = useQueryClient();
 
   // Fetch facial config for this promotor
@@ -333,7 +340,7 @@ export default function PromotorHome() {
       pdv = target;
     }
     if (!pdv) {
-      const found = (todayRoutes.find((r: any) => r.pdv_id === pdvId)) as any;
+      const found = [...todayRoutes, ...(chosenRef.current ? [chosenRef.current.summary] : [])].find((r: any) => r.pdv_id === pdvId) as any;
       if (found?.pdv_lat != null) {
         pdv = {
           id: found.pdv_id,
@@ -425,6 +432,37 @@ export default function PromotorHome() {
     return userPos;
   }, [todayRoutes, availablePdvs, dailyAssignment, currentPos, reportBlockedAttempt, toast]);
 
+  /** Valida horário e local e abre a foto do check-in de uma rota. */
+  const openCheckin = async (r: any) => {
+    if (checkWindowBeforeCheckin(r)) return;
+    try {
+      await preValidateGeoForPdv(r.pdv_id, r.pdv_name, 'pdv_checkin');
+    } catch (e: any) {
+      if (e?._geoPreBlocked) setPdvCheckinGeoError({ title: '📍 Fora da área permitida', message: e.message, details: e.details || {} });
+      toast({ title: e?._geoPreBlocked ? '📍 Fora da área permitida' : 'Aviso de localização', description: e?.message || 'Não foi possível validar sua área permitida.', variant: 'destructive', duration: 9000 });
+      return;
+    }
+    setActionPdv({ pdv_id: r.pdv_id, pdv_name: r.pdv_name, route_id: r.id, slot_key: routeSlotKey(r) });
+    if (isFacialActive && facialConfig?.descriptor) setShowFaceVerify(true);
+    else setShowPdvCheckin(true);
+  };
+
+  const choosePdv = async (row: PdvRow) => {
+    // Já existe rota hoje nesta loja (criada pelo escritório ou aberta antes): é ela.
+    if (row.route) {
+      if (row.route.checkin_at || row.route.status === 'completed' || routeHasCheckin(row.route, pdvVisits, todayRoutes)) navigate(`/promotor/rota/${row.route.id}`);
+      else await openCheckin(row.route);
+      return;
+    }
+    if (!myPdvs) return;
+    if (!row.pdv.product_ids.length) {
+      toast({ title: 'Loja sem produtos', description: 'O mix desta loja ainda não foi cadastrado. Fale com o supervisor.', variant: 'destructive' });
+      return;
+    }
+    chosenRef.current = buildChosenRoute(myPdvs, row.pdv, saoPauloDate(), employee?.id || null, newUuid);
+    await openCheckin(chosenRef.current.summary);
+  };
+
   // PDV Check-in handler
   const handlePdvCheckin = useCallback(async (pdvId: string, photoOverride?: string, preferredRouteId?: string) => {
     const effectivePhoto = photoOverride || pdvCheckinPhoto;
@@ -456,7 +494,7 @@ export default function PromotorHome() {
       // "agora" — a que já abriu a janela e ainda não foi concluída. Se
       // nenhuma estiver na janela, usamos a primeira pendente do PDV e deixamos
       // o servidor explicar o motivo (resposta 409 outside_time_window).
-      const routesForPdv = todayRoutes.filter((r: any) => r.pdv_id === pdvId);
+      const routesForPdv = [...todayRoutes, ...(chosenRef.current ? [chosenRef.current.summary] : [])].filter((r: any) => r.pdv_id === pdvId);
       // O backend só aceita check-in em scheduled/confirmed, ou em in_progress
       // órfão (sem checkin_at). Escolher completed/not_done/cancelled aqui
       // gerava o erro genérico "status não permite check-in".
@@ -523,10 +561,13 @@ export default function PromotorHome() {
 
       logger.info('[handlePdvCheckin] Chamando API', { url, pdvId, routeId: routeForPdv.id });
 
+      const chosen = chosenRef.current?.summary.id === routeForPdv.id ? chosenRef.current : null;
       const body = {
         latitude: pos.coords.latitude,
         longitude: pos.coords.longitude,
         photo_url: effectivePhoto,
+        // Loja escolhida pelo promotor: o servidor cria a rota junto com o check-in.
+        ...(chosen ? { chosen_pdv: chosen.request } : {}),
       };
 
       // Otimista: marca APENAS as rotas do mesmo slot do check-in. Rotas de
@@ -559,7 +600,12 @@ export default function PromotorHome() {
           },
           dependsOnUploadId: effectivePhoto.startsWith('local-file://') ? effectivePhoto.replace('local-file://', '') : undefined
         });
-        const action: LocalAction = { type: 'checkin', routeId: routeForPdv.id, pdvId, slotKey: slot, timestamp: at, payload: { photoUrl: effectivePhoto } };
+        if (chosen) {
+          queryClient.setQueryData(['promotor-route', chosen.detail.id], chosen.detail);
+          queryClient.setQueryData(['stock-count-route', chosen.detail.id], []);
+          chosenRef.current = null;
+        }
+        const action: LocalAction = { type: 'checkin', routeId: routeForPdv.id, pdvId, slotKey: slot, timestamp: at, payload: { photoUrl: effectivePhoto, ...(chosen ? { localRoute: chosen.summary } : {}) } };
         await recordLocalAction(queryClient, action);
         queryClient.setQueryData(['promotor-route', routeForPdv.id], (old: any) => applyActionsToRoute(old, [action]));
         toast({ title: 'Check-in salvo no aparelho', description: 'Será enviado quando houver internet.' });
@@ -702,6 +748,10 @@ export default function PromotorHome() {
 
       logger.info('[handlePdvCheckin] Check-in realizado com sucesso', { pdvId, routeId: routeForPdv.id });
       toast({ title: 'Check-in da loja realizado!' });
+      if (chosen) {
+        chosenRef.current = null;
+        queryClient.invalidateQueries({ queryKey: ['promotor-my-pdvs'] });
+      }
 
       // Ponto automático: com a opção ativa no tenant, a entrada já foi batida
       // pelo check-in — navega para a rota com o sinal para exibir o aviso de
@@ -1338,6 +1388,9 @@ export default function PromotorHome() {
           )}
         </div>
 
+        {data && myPdvs?.enabled && <MyPdvs data={myPdvs} todayRoutes={todayRoutes} busyId={openingPdv}
+          onChoose={(row) => { setOpeningPdv(row.pdv.id); void choosePdv(row).finally(() => setOpeningPdv(null)); }} />}
+
         {/* ======= SCENARIO 1: HAS ROUTES TODAY ======= */}
         {hasRoutesToday && (
           <>
@@ -1602,7 +1655,7 @@ export default function PromotorHome() {
             )}
 
             {/* No routes message */}
-            <Card className="border-dashed">
+            {!myPdvs?.enabled && <Card className="border-dashed">
               <CardContent className="p-6 text-center">
                 <Clock className="h-10 w-10 mx-auto text-muted-foreground/30 mb-2" />
                 <p className="text-sm font-medium">Sem rotas para hoje</p>
@@ -1611,7 +1664,7 @@ export default function PromotorHome() {
                   Ver Agenda
                 </Button>
               </CardContent>
-            </Card>
+            </Card>}
 
             {/* PUNCH BUTTON - prominent when no routes */}
             <Card className="overflow-hidden">

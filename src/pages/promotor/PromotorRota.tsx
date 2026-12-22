@@ -1,3 +1,4 @@
+import { newUuid } from "@/lib/new-uuid";
 import { useState, useMemo, useCallback, useEffect } from "react";
 import { useOfflineSync } from "@/hooks/use-offline-sync";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
@@ -504,13 +505,7 @@ function ExtraPointPhotoGate({ catId, routeBrandId, categoryName, routeId, pdvNa
 }
 
 // ===== Category After Photo Gate (required to close/complete category) =====
-function newClientId(): string {
-  if (typeof crypto !== 'undefined' && typeof (crypto as any).randomUUID === 'function') return (crypto as any).randomUUID();
-  const b = crypto.getRandomValues(new Uint8Array(16));
-  b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
-  const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
-}
+const newClientId = newUuid;
 
 function offlineAccountKey(): string | null {
   const userId = localStorage.getItem('user_id') || localStorage.getItem('promotor_employee_id') || localStorage.getItem('employee_id');

@@ -24,6 +24,7 @@ import {
 } from '../lib/punch-on-checkin-config.js';
 import { ensureRouteExecutorColumn, routeExecutorReady, routeExecutor, canWorkRoute, routeIsMine, openTeammateVisits } from '../lib/route-executor.js';
 import { once } from '../lib/once.js';
+import { myPdvs, startChosenPdv } from '../lib/pdv-portfolio.js';
 import { withPunchLock } from '../lib/punch-write.js';
 
 
@@ -4369,6 +4370,12 @@ function promotorAuth(req, res, next) {
 // Import jwt at top
 import jwt from 'jsonwebtoken';
 
+// Promotor: carteira de lojas (tenant de marca única)
+router.get('/promotor/my-pdvs', promotorAuth, async (req, res) => {
+  try { res.json(await myPdvs(req.employeeId)); }
+  catch (err) { logError('promotor.my_pdvs', err); res.status(500).json({ error: 'Erro ao carregar as lojas' }); }
+});
+
 // Promotor: My agenda
 router.get('/promotor/agenda', promotorAuth, async (req, res) => {
   try {
@@ -4992,7 +4999,7 @@ router.post('/promotor/routes/:id/justify', promotorAuth, async (req, res) => {
 });
 
 // Promotor: Check-in (also handles PDV visit creation)
-router.post('/promotor/routes/:id/checkin', promotorAuth, async (req, res) => {
+router.post('/promotor/routes/:id/checkin', promotorAuth, startChosenPdv, async (req, res) => {
   try {
     const { latitude, longitude, device, photo_url, all_routes_at_pdv } = req.body;
     // Check-in feito sem internet: vale a hora em que o promotor registrou.

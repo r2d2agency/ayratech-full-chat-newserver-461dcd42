@@ -66,6 +66,7 @@ import {
 import { API_URL, getAuthToken } from "@/lib/api";
 import ayratechLogo from "@/assets/ayratech_logo.jpg";
 import { useAuth } from "@/contexts/AuthContext";
+import { useSingleBrandConfig } from "@/hooks/use-portfolio";
 import { useBranding } from "@/hooks/use-branding";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -170,6 +171,7 @@ export const getNavSections = (hasConnections: boolean): NavSection[] => [
       { name: "Produtos", href: "/merch/produtos", icon: Boxes, pageKey: 'merch_produtos' },
       { name: "Mix por PDV", href: "/merch/mix", icon: Store, pageKey: 'merch_mix' },
       { name: "Equipe", href: "/merch/equipe", icon: Users, pageKey: 'merch_equipe' },
+      { name: "Carteira de PDVs", href: "/merch/carteira", icon: Store, pageKey: 'merch_equipe' },
       { name: "Rotas & Agenda", href: "/merch/rotas", icon: MapPin, pageKey: 'merch_rotas' },
       { name: "Checklists", href: "/merch/checklists", icon: ClipboardList, pageKey: 'merch_checklists' },
       { name: "Live Maps", href: "/live-maps", icon: Radio, pageKey: 'live_maps' },
@@ -243,6 +245,7 @@ function SidebarContentComponent({ isExpanded, isSuperadmin, onNavigate }: Sideb
   const navigate = useNavigate();
   const { logout, user, modulesEnabled, pagePermissions } = useAuth();
   const { branding } = useBranding();
+  const { data: singleBrand } = useSingleBrandConfig(!!user && !user.brand_id);
   // Start all sections collapsed; auto-open only the one with the active route
   const [openSections, setOpenSections] = useState<string[]>([]);
   const [appVersion, setAppVersion] = useState<AppVersion | null>(null);
@@ -283,6 +286,9 @@ function SidebarContentComponent({ isExpanded, isSuperadmin, onNavigate }: Sideb
           const allowedItems = ["Dashboard Merch", "Book de Fotos", "Rotas & Agenda", "Produtos", "Execução Campo"];
           if (!allowedItems.includes(item.name)) return false;
         }
+
+        // Só existe para empresas que ligaram a escolha de loja pelo promotor
+        if (item.href === '/merch/carteira' && !singleBrand?.enabled) return false;
 
         // Check module access
         if (item.moduleKey && !modulesEnabled[item.moduleKey] && !isSuperadmin) return false;

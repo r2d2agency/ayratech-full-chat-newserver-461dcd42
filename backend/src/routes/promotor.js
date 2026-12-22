@@ -10,6 +10,7 @@ import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 import fs from 'fs';
 import path from 'path';
 import { validatePdvLocation, ensurePdvGeofenceColumn, recordGeofenceAttempt } from '../lib/geofence.js';
+import { hasPortfolio } from '../lib/pdv-portfolio.js';
 import { ensureExtraManagersColumn, managedBy } from '../lib/employee-managers.js';
 import { resolvePunchJornada } from '../lib/punch-schedule.js';
 import { routeSlotKey, describeRouteWindow, computeRouteWindow, instantToSaoPauloMinutes, normalizeTimeToHHMM, NO_SLOT } from '../lib/route-time-window.js';
@@ -877,7 +878,7 @@ router.post('/punch', authenticatePromotor, async (req, res) => {
         const routeCount = parseInt(todayRoutes.rows[0]?.cnt || 0);
         const assignCount = parseInt(hasDailyAssignment.rows[0]?.cnt || 0);
         const pdvCount = parseInt(hasLinkedPdvs.rows[0]?.cnt || 0);
-        if (routeCount === 0 && assignCount === 0 && pdvCount === 0) {
+        if (routeCount === 0 && assignCount === 0 && pdvCount === 0 && !(await hasPortfolio(req.organizationId, req.employeeId))) {
           return res.status(403).json({
             error: 'Você não tem rota ativa hoje. Contate o RH/supervisor para liberar seu ponto.',
             code: 'NO_ACTIVE_ROUTE'

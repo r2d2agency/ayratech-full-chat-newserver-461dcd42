@@ -21,6 +21,7 @@ import { useMerchRoutes, useCreateMerchRoute, useUpdateMerchRoute, useUpdateRout
 import { useSuperadmin } from "@/hooks/use-superadmin";
 import { useAuth } from "@/contexts/AuthContext";
 import { useBrands, useBrandPdvs, usePdvBrands } from "@/hooks/use-merchandising";
+import { useSingleBrandConfig } from "@/hooks/use-portfolio";
 import { useActivePDVs } from "@/hooks/use-promotor";
 import { useEmployees } from "@/hooks/use-rh";
 import { toast } from "sonner";
@@ -1343,6 +1344,8 @@ export default function MerchRotas() {
 // Route Form Dialog
 function RouteFormDialog({ open, route, scope = 'single', series, saving, onClose, pdvs, employees, onSave, onDelete, onDuplicate }: any) {
   const [form, setForm] = useState<any>({});
+  const { data: singleBrand } = useSingleBrandConfig();
+  const defaultBrandId = singleBrand?.enabled ? singleBrand.brand_id : null;
   const [multiBrands, setMultiBrands] = useState<{ brand_id: string; checklist_id?: string; weekdays?: number[]; checklists?: { checklist_id: string; weekdays: number[] }[] }[]>([]);
   const [configuringBrandId, setConfiguringBrandId] = useState<string | null>(null);
   const [pdvOpen, setPdvOpen] = useState(false);
@@ -1581,13 +1584,14 @@ function RouteFormDialog({ open, route, scope = 'single', series, saving, onClos
           estimated_duration_min: 60, recurrence_type: 'none', recurrence_interval: 1,
           recurrence_weekdays: [], recurrence_until: '', recurrence_has_end: false,
         });
-        setMultiBrands([]);
-        setConfiguringBrandId(null);
+        // Empresa de marca única: a marca já vem escolhida.
+        setMultiBrands(defaultBrandId ? [{ brand_id: defaultBrandId }] : []);
+        setConfiguringBrandId(defaultBrandId);
         setPromoterIds([]);
         setPdvIds([]);
       }
     }
-  }, [route, open, series]);
+  }, [route, open, series, defaultBrandId]);
 
   const handleAddMixProduct = (product: any) => {
     if (route?.id) {

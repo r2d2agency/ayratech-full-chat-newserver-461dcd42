@@ -30,7 +30,14 @@ export function applyActionsToRoute(route: any, actions: LocalAction[]): any {
 
 export function applyActionsToHome(home: any, actions: LocalAction[]): any {
   if (!home || !actions.length) return home;
-  const routes = (home.today_routes || []).map((r: any) => applyActionsToRoute(r, actions));
+  // Loja escolhida pelo promotor: até o check-in sincronizar, o servidor ainda não
+  // tem a rota, então ela vem da própria ação guardada no aparelho.
+  const known = [...(home.today_routes || [])];
+  for (const a of actions) {
+    const own = a.type === 'checkin' ? a.payload?.localRoute : null;
+    if (own && own.visit_date === saoPauloDate() && !known.some((r: any) => String(r.id) === String(own.id))) known.push(own);
+  }
+  const routes = known.map((r: any) => applyActionsToRoute(r, actions));
   const visits = [...(home.pdv_visits || [])];
   const find = (a: LocalAction) => visits.findIndex((v: any) =>
     String(v.pdv_id) === String(a.pdvId) && visitSlotKey(v) === String(a.slotKey || '00:00').slice(0, 5));

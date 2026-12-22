@@ -215,6 +215,8 @@ export const ROUTE_PERMISSION_KEYS: Record<string, string> = {
   '/merch/produtos': 'merch_produtos',
   '/merch/mix': 'merch_mix',
   '/merch/equipe': 'merch_equipe',
+  // Mesma permissão de Equipe: é o cadastro de quem atende cada loja.
+  '/merch/carteira': 'merch_equipe',
   '/merch/rotas': 'merch_rotas',
   '/merch/checklists': 'merch_checklists',
   '/live-maps': 'live_maps',

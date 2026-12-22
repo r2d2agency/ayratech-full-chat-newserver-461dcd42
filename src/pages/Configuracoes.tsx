@@ -28,6 +28,7 @@ import { api as apiCall } from "@/lib/api";
 import { PhotoQualityConfigPanel } from "@/components/admin/PhotoQualityConfigPanel";
 import { CheckinWindowConfigPanel } from "@/components/admin/CheckinWindowConfigPanel";
 import { PunchOnCheckinConfigPanel } from "@/components/admin/PunchOnCheckinConfigPanel";
+import { SingleBrandConfigPanel } from "@/components/admin/SingleBrandConfigPanel";
 import { applyThemeColors } from "@/hooks/use-branding";
 
 const Configuracoes = () => {
@@ -250,6 +251,12 @@ const Configuracoes = () => {
               {isAdminOrOwner && (
                 <div className="lg:col-span-2">
                   <PunchOnCheckinConfigPanel />
+                </div>
+              )}
+              {/* Marca única: o promotor escolhe a loja do dia */}
+              {isAdminOrOwner && (
+                <div className="lg:col-span-2">
+                  <SingleBrandConfigPanel />
                 </div>
               )}
               {/* Profile Settings */}
