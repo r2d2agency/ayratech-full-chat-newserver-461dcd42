@@ -7,6 +7,7 @@ import { useSupervisorTeam, useSupervisorTeamPunches } from "@/hooks/use-supervi
 import { SupervisorLayout } from "./SupervisorLayout";
 import { Clock, MapPin, CheckCircle2, AlertTriangle, Loader2, Search } from "lucide-react";
 import { format } from "date-fns";
+import { ptBR } from "date-fns/locale";
 
 const GEO_STATUS_MAP: Record<string, { label: string; color: string }> = {
   dentro_area: { label: 'Dentro do PDV', color: 'text-green-600' },
@@ -28,7 +29,7 @@ function toSaoPauloDate(d: Date): Date {
 function safeFormatDate(value: any, fmt: string, fallback = '—'): string {
   if (!value) return fallback;
   const d = new Date(String(value).replace(' ', 'T'));
-  return d && !Number.isNaN(d.getTime()) ? format(toSaoPauloDate(d), fmt) : fallback;
+  return d && !Number.isNaN(d.getTime()) ? format(toSaoPauloDate(d), fmt, { locale: ptBR }) : fallback;
 }
 
 export default function SupervisorPonto() {
@@ -105,7 +106,7 @@ export default function SupervisorPonto() {
             {Object.keys(grouped[empId].dates).sort((a, b) => b.localeCompare(a)).map(d => (
               <Card key={d}>
                 <CardHeader className="p-3 pb-1">
-                  <CardTitle className="text-sm font-medium">{safeFormatDate(d + 'T12:00:00', 'EEEE, dd/MM/yyyy')}</CardTitle>
+                  <CardTitle className="text-sm font-medium first-letter:uppercase">{safeFormatDate(d + 'T12:00:00', 'EEEE, dd/MM/yyyy')}</CardTitle>
                 </CardHeader>
                 <CardContent className="p-3 pt-0 space-y-2">
                   {grouped[empId].dates[d].map((p: any) => (

@@ -18,6 +18,7 @@ import { readCheckinWindowConfig } from '../lib/checkin-window-config.js';
 import { resolveOfflineInstant } from '../lib/offline-instant.js';
 import { canWorkRoute, ensureRouteExecutorColumn, routeExecutor, workedOnRoute } from '../lib/route-executor.js';
 import { once } from '../lib/once.js';
+import { isBlankSignature } from '../lib/signature-image.js';
 import { recordPunchOnce } from '../lib/punch-write.js';
 import { noteDeviceSeen, parseDeviceReport, saveDeviceReport } from '../lib/app-devices.js';
 
@@ -1616,12 +1617,17 @@ router.post('/documents/:id/sign', authenticatePromotor, async (req, res) => {
   try {
     await ensureDeliverySignatureColumns();
     const { id } = req.params;
-    const { signature_name, signature_image, latitude, longitude } = req.body || {};
+    const { signature_image, latitude, longitude } = req.body || {};
+    let signature_name = String(req.body?.signature_name || '').trim();
     const existing = await query(`SELECT * FROM rh_document_deliveries WHERE id = $1 AND employee_id = $2`, [id, req.employeeId]);
     if (!existing.rows[0]) return res.status(404).json({ error: 'Documento não encontrado' });
     const doc = existing.rows[0];
     if (doc.status === 'assinado') return res.status(400).json({ error: 'Documento já assinado' });
     if (['recusado', 'cancelado'].includes(doc.status)) return res.status(400).json({ error: 'Documento não está disponível para assinatura' });
+    if (isBlankSignature(signature_image)) return res.status(400).json({ error: 'Desenhe sua assinatura no quadro antes de confirmar.' });
+    if (!signature_name) {
+      signature_name = (await query(`SELECT full_name FROM employees WHERE id = $1`, [req.employeeId])).rows[0]?.full_name || '';
+    }
     const lat = latitude != null && latitude !== '' ? Number(latitude) : null;
     const lng = longitude != null && longitude !== '' ? Number(longitude) : null;
 
@@ -2373,8 +2379,8 @@ router.post('/rh/document-deliveries', async (req, res) => {
           d.signature_deadline, d.block_until_signed || false, req.userId, batch_id]
       );
       await query(`INSERT INTO rh_document_delivery_events (delivery_id, event_type, actor_type, actor_id) VALUES ($1, 'enviado', 'rh', $2)`, [result.rows[0].id, req.userId]);
-      await query(`INSERT INTO collaborator_notifications (organization_id, employee_id, title, message, type, reference_type, reference_id) VALUES ($1,$2,'Novo documento','${d.title}','document','delivery',$3)`,
-        [orgId, empId, result.rows[0].id]);
+      await query(`INSERT INTO collaborator_notifications (organization_id, employee_id, title, message, type, reference_type, reference_id) VALUES ($1,$2,'Novo documento',$3,'document','delivery',$4)`,
+        [orgId, empId, d.title, result.rows[0].id]);
       results.push(result.rows[0]);
     }
     res.json(results.length === 1 ? results[0] : results);

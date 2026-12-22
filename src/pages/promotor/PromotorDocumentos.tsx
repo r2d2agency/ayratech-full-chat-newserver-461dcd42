@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,6 +14,9 @@ import { useUpload } from "@/hooks/use-upload";
 import { PromotorLayout } from "./PromotorLayout";
 import { FileText, Eye, Check, Clock, Loader2, Upload, Camera, Image, Download, Send, CheckCircle2 } from "lucide-react";
 import { LocalImage } from "@/components/promotor/LocalImage";
+import { resolveMediaUrl } from "@/lib/media";
+import { getPosition, startGpsWarmup } from "@/lib/get-position";
+import { hasInk } from "@/lib/signature-canvas";
 import { format } from "date-fns";
 
 const STATUS_MAP: Record<string, { label: string; color: string }> = {
@@ -37,6 +40,22 @@ const DOC_CATEGORIES = [
   { value: 'outro', label: 'Outro' },
 ];
 
+const DONE = ['confirmado', 'assinado', 'recusado', 'cancelado', 'expirado'];
+/** Assinar não pode ficar preso esperando o GPS. */
+const GEO_WAIT_MS = 8000;
+
+// Fica guardado porque o celular pode fechar o app enquanto a pessoa lê o arquivo.
+const openedKey = (id: string) => `promotor_doc_opened_${id}`;
+const wasOpened = (id: string) => { try { return !!localStorage.getItem(openedKey(id)); } catch { return false; } };
+
+async function currentCoords() {
+  const none = { latitude: null, longitude: null };
+  return Promise.race([
+    getPosition().then((p) => ({ latitude: p.coords.latitude, longitude: p.coords.longitude })).catch(() => none),
+    new Promise<typeof none>((resolve) => setTimeout(() => resolve(none), GEO_WAIT_MS)),
+  ]);
+}
+
 export default function PromotorDocumentos() {
   const [tab, setTab] = useState("pendentes");
   const [selectedDoc, setSelectedDoc] = useState<any>(null);
@@ -52,15 +71,28 @@ export default function PromotorDocumentos() {
   const { toast } = useToast();
 
   const [signName, setSignName] = useState("");
-  const [geo, setGeo] = useState<{ lat: number | null; lng: number | null }>({ lat: null, lng: null });
+  const [signing, setSigning] = useState(false);
+  const [openedId, setOpenedId] = useState<string | null>(null);
+  const sigCanvas = useRef<HTMLCanvasElement | null>(null);
 
-  const requestGeo = () => {
-    if (!navigator.geolocation) return;
-    navigator.geolocation.getCurrentPosition(
-      (pos) => setGeo({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-      () => setGeo({ lat: null, lng: null }),
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
+  const isOpenAction = !!selectedDoc && !DONE.includes(selectedDoc.status);
+  const needsSignature = isOpenAction && !!selectedDoc.requires_signature;
+  const needsConfirmation = isOpenAction && !selectedDoc.requires_signature && !!selectedDoc.requires_confirmation;
+  // Ninguém confirma nem assina sem antes abrir o arquivo.
+  const mustOpenFirst = (needsSignature || needsConfirmation) && !!selectedDoc.file_url
+    && openedId !== selectedDoc.id && !wasOpened(selectedDoc.id);
+
+  // Liga o GPS ao abrir o documento, para a localização estar pronta na hora de assinar.
+  useEffect(() => (needsSignature ? startGpsWarmup() : undefined), [needsSignature]);
+
+  const markOpened = (id: string) => {
+    try { localStorage.setItem(openedKey(id), '1'); } catch { /* sem espaço: vale só nesta tela */ }
+    setOpenedId(id);
+  };
+
+  const closeDoc = () => {
+    setSelectedDoc(null);
+    setSignName("");
   };
 
   // Send form state
@@ -86,34 +118,37 @@ export default function PromotorDocumentos() {
     try {
       await confirmDoc.mutateAsync(id);
       toast({ title: 'Recebimento confirmado!' });
-      setSelectedDoc(null);
+      closeDoc();
     } catch (err: any) {
       toast({ title: 'Erro', description: err.message, variant: 'destructive' });
     }
   };
 
-  const handleSign = async (id: string, signature_image?: string) => {
+  const handleSign = async (id: string) => {
+    const signature_name = signName.trim();
+    if (!signature_name) {
+      toast({ title: 'Escreva seu nome completo', variant: 'destructive' });
+      return;
+    }
+    if (!hasInk(sigCanvas.current)) {
+      toast({ title: 'Desenhe sua assinatura no quadro', variant: 'destructive' });
+      return;
+    }
+    const signature_image = sigCanvas.current!.toDataURL('image/png');
+    setSigning(true);
     try {
-      requestGeo();
-      const res = await signDoc.mutateAsync({
-        id,
-        data: {
-          signature_name: signName || selectedDoc?.employee_name || undefined,
-          signature_image: signature_image || undefined,
-          latitude: geo.lat,
-          longitude: geo.lng,
-        },
-      });
+      const coords = await currentCoords();
+      const res = await signDoc.mutateAsync({ id, data: { signature_name, signature_image, ...coords } });
       toast({ title: 'Documento assinado com sucesso!' });
-      const signedUrl = (res as any)?.signed_file_url;
+      const signedUrl = resolveMediaUrl((res as any)?.signed_file_url);
       if (signedUrl) {
         try { window.open(signedUrl, '_blank'); } catch {}
       }
-      setSelectedDoc(null);
-      setSignName("");
-      setGeo({ lat: null, lng: null });
+      closeDoc();
     } catch (err: any) {
       toast({ title: 'Erro ao assinar', description: err.message, variant: 'destructive' });
+    } finally {
+      setSigning(false);
     }
   };
 
@@ -365,9 +400,20 @@ export default function PromotorDocumentos() {
                 <CardContent className="p-3 flex items-center justify-between">
                   <div>
                     <p className="text-sm font-medium">Competência: {p.reference_month}</p>
-                    <p className="text-xs text-muted-foreground">Líquido: R$ {Number(p.net_salary || 0).toFixed(2)}</p>
+                    {/* Holerite importado em PDF não tem o valor no cadastro */}
+                    {Number(p.net_salary) > 0 && (
+                      <p className="text-xs text-muted-foreground">
+                        Líquido: {Number(p.net_salary).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                      </p>
+                    )}
                   </div>
-                  {p.pdf_url && <Button size="sm" variant="outline"><Download className="h-3 w-3 mr-1" /> PDF</Button>}
+                  {p.pdf_url && (
+                    <Button size="sm" variant="outline" asChild>
+                      <a href={resolveMediaUrl(p.pdf_url) || p.pdf_url} target="_blank" rel="noreferrer">
+                        <Download className="h-3 w-3 mr-1" /> PDF
+                      </a>
+                    </Button>
+                  )}
                 </CardContent>
               </Card>
             ))}
@@ -391,7 +437,7 @@ export default function PromotorDocumentos() {
       </div>
 
       {/* Document detail dialog */}
-      <Dialog open={!!selectedDoc} onOpenChange={() => setSelectedDoc(null)}>
+      <Dialog open={!!selectedDoc} onOpenChange={() => { if (!signing) closeDoc(); }}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle className="text-base">{selectedDoc?.title}</DialogTitle>
@@ -403,46 +449,36 @@ export default function PromotorDocumentos() {
               <span>Enviado em {selectedDoc?.sent_at ? format(new Date(selectedDoc.sent_at), 'dd/MM/yyyy HH:mm') : '-'}</span>
             </div>
             {selectedDoc?.file_url && (
-              (() => {
-                const needsAction =
-                  (selectedDoc?.requires_signature && !['assinado'].includes(selectedDoc?.status)) ||
-                  (!selectedDoc?.requires_signature && selectedDoc?.requires_confirmation && !['confirmado', 'assinado'].includes(selectedDoc?.status));
-                if (needsAction) {
-                  return (
-                    <p className="text-xs text-center text-muted-foreground">
-                      Visualize o arquivo apenas após confirmar/assinar o recebimento.
-                    </p>
-                  );
-                }
-                return (
-                  <div className="space-y-2">
-                    {selectedDoc.signed_file_url ? (
-                      <Button variant="outline" className="w-full" onClick={() => window.open(selectedDoc.signed_file_url, '_blank')}>
-                        <Eye className="h-4 w-4 mr-2" /> Visualizar Cópia Assinada
-                      </Button>
-                    ) : (
-                      <Button variant="outline" className="w-full" onClick={() => window.open(selectedDoc.file_url, '_blank')}>
-                        <Eye className="h-4 w-4 mr-2" /> Visualizar Documento
-                      </Button>
-                    )}
-                  </div>
-                );
-              })()
+              <Button variant={mustOpenFirst ? 'default' : 'outline'} className="w-full" asChild>
+                <a
+                  href={resolveMediaUrl(selectedDoc.signed_file_url || selectedDoc.file_url) || selectedDoc.file_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={() => markOpened(selectedDoc.id)}
+                >
+                  <Eye className="h-4 w-4 mr-2" /> {selectedDoc.signed_file_url ? 'Visualizar Cópia Assinada' : 'Visualizar Documento'}
+                </a>
+              </Button>
             )}
-            {selectedDoc?.requires_signature && !['assinado', 'recusado', 'cancelado', 'expirado'].includes(selectedDoc?.status) && (
+            {mustOpenFirst && (
+              <p className="text-xs text-center text-muted-foreground">
+                Abra e leia o documento para liberar {needsSignature ? 'a assinatura' : 'a confirmação'}.
+              </p>
+            )}
+            {needsSignature && !mustOpenFirst && (
               <div className="space-y-2">
                 <p className="text-xs text-muted-foreground text-center">
-                  Este documento exige assinatura. Desenhe sua assinatura abaixo e confirme o recebimento.
+                  Este documento exige assinatura. Sua localização é registrada junto, se o GPS estiver liberado.
                 </p>
                 <div className="space-y-1">
                   <Label>Nome completo</Label>
-                  <Input value={signName} onChange={(e) => setSignName(e.target.value)} placeholder={selectedDoc?.employee_name || 'Digite seu nome completo'} />
+                  <Input value={signName} onChange={(e) => setSignName(e.target.value)} placeholder="Digite seu nome completo" />
                 </div>
                 <div className="space-y-1">
                   <Label>Assinatura digital (desenhe)</Label>
                   <div className="border rounded-lg overflow-hidden bg-white">
                     <canvas
-                      ref={(el) => { (window as any)._sigCanvas = el; }}
+                      ref={sigCanvas}
                       width={320}
                       height={120}
                       className="w-full touch-none"
@@ -473,7 +509,7 @@ export default function PromotorDocumentos() {
                   </div>
                   <div className="flex gap-2">
                     <Button type="button" variant="outline" size="sm" className="flex-1" onClick={() => {
-                      const canvas = (window as any)._sigCanvas as HTMLCanvasElement;
+                      const canvas = sigCanvas.current;
                       if (canvas) {
                         const ctx = canvas.getContext('2d');
                         ctx?.clearRect(0,0,canvas.width,canvas.height);
@@ -481,23 +517,13 @@ export default function PromotorDocumentos() {
                     }}>Limpar</Button>
                   </div>
                 </div>
-                <Button className="w-full" onClick={async () => {
-                  const canvas = (window as any)._sigCanvas as HTMLCanvasElement;
-                  let sigData: string | undefined;
-                  if (canvas) {
-                    try { sigData = canvas.toDataURL('image/png'); } catch {}
-                  }
-                  handleSign(selectedDoc.id, sigData);
-                }} disabled={signDoc.isPending}>
-                  {signDoc.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <CheckCircle2 className="h-4 w-4 mr-2" />}
+                <Button className="w-full" onClick={() => handleSign(selectedDoc.id)} disabled={signing}>
+                  {signing ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <CheckCircle2 className="h-4 w-4 mr-2" />}
                   Assinar e Confirmar Recebimento
                 </Button>
-                {(geo.lat != null && geo.lng != null) && (
-                  <p className="text-xs text-muted-foreground text-center">Geolocalização capturada</p>
-                )}
               </div>
             )}
-            {!selectedDoc?.requires_signature && selectedDoc?.requires_confirmation && !['confirmado', 'assinado'].includes(selectedDoc?.status) && (
+            {needsConfirmation && !mustOpenFirst && (
               <Button className="w-full" onClick={() => handleConfirm(selectedDoc.id)} disabled={confirmDoc.isPending}>
                 {confirmDoc.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Check className="h-4 w-4 mr-2" />}
                 Confirmar Recebimento
