@@ -16,6 +16,8 @@ import { useToast } from "@/hooks/use-toast";
 import { useEmployees } from "@/hooks/use-rh";
 import { useDocumentDeliveries, useSendDocumentDelivery, useInboundDocumentsRH, useDocumentTypes, useSendNotice, useDocumentDeliveryDetail } from "@/hooks/use-promotor";
 import { FileUploadInput } from "@/components/ui/file-upload-input";
+import { CompanyFilter } from "@/components/rh/CompanyFilter";
+import { useCompanyFilter } from "@/hooks/use-companies";
 import { FileText, Send, Search, Megaphone, Loader2, Users, Eye, Globe, Monitor, Smartphone, MapPin, Clock, CheckCircle2 } from "lucide-react";
 import { format } from "date-fns";
 import { resolveMediaUrl } from "@/lib/media";
@@ -78,7 +80,9 @@ export default function RHDocumentos() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const { data: deliveries } = useDocumentDeliveries({ status: statusFilter || undefined });
-  const { data: inboundDocs } = useInboundDocumentsRH();
+  const companyFilter = useCompanyFilter();
+  const { data: allInboundDocs } = useInboundDocumentsRH();
+  const inboundDocs = (allInboundDocs || []).filter((d: any) => companyFilter.matches(d.employee_id));
   const { data: employees } = useEmployees();
   const { data: docTypes } = useDocumentTypes();
   const { data: detail, isLoading: detailLoading } = useDocumentDeliveryDetail(detailId || undefined);
@@ -94,7 +98,9 @@ export default function RHDocumentos() {
   const [noticeForm, setNoticeForm] = useState({ title: '', message: '', employee_ids: [] as string[], type: 'info', sendToAll: false });
 
   const pendingInbound = (inboundDocs || []).filter((d: any) => !isInboundDone(d.status)).length;
-  const activeEmployees = (employees || []).filter((e: any) => e.status === 'ativo');
+  const activeEmployees = (employees || []).filter((e: any) => e.status === 'ativo' && companyFilter.matches(e.id));
+  // "Todos" respeita o filtro da tela, e o texto diz de qual empresa.
+  const everyoneLabel = companyFilter.label ? `todos de ${companyFilter.label}` : 'todos';
 
   const DEFAULT_DOC_TYPES = [
     { id: '__atestado', name: 'Atestado Médico' },
@@ -162,16 +168,24 @@ export default function RHDocumentos() {
     }));
   };
 
-  const filteredDeliveries = (deliveries || []).filter((d: any) =>
+  const filteredDeliveries = (deliveries || []).filter((d: any) => companyFilter.matches(d.employee_id) && (
     !search || d.employee_name?.toLowerCase().includes(search.toLowerCase()) || d.title?.toLowerCase().includes(search.toLowerCase())
-  );
+  ));
+
+  const changeCompany = (value: string) => {
+    companyFilter.setValue(value);
+    // Quem saiu do filtro não pode continuar como destinatário escondido.
+    setSendForm(f => ({ ...f, employee_ids: [], sendToAll: false }));
+    setNoticeForm(f => ({ ...f, employee_ids: [], sendToAll: false }));
+  };
 
   return (
     <MainLayout>
       <div className="space-y-4">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
           <h1 className="text-xl font-bold flex items-center gap-2"><FileText className="h-5 w-5" /> Central de Documentos</h1>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            <CompanyFilter companies={companyFilter.companies} value={companyFilter.value} onChange={changeCompany} />
             <Button variant="outline" onClick={() => setShowNoticeDialog(true)} className="gap-2">
               <Megaphone className="h-4 w-4" /> Enviar Recado
             </Button>
@@ -301,7 +315,7 @@ export default function RHDocumentos() {
                   checked={sendForm.sendToAll}
                   onCheckedChange={(v) => setSendForm(f => ({ ...f, sendToAll: !!v, employee_ids: [] }))}
                 />
-                <label htmlFor="docSendAll" className="text-sm font-medium cursor-pointer">Enviar para todos ({activeEmployees.length})</label>
+                <label htmlFor="docSendAll" className="text-sm font-medium cursor-pointer">Enviar para {everyoneLabel} ({activeEmployees.length})</label>
               </div>
               {!sendForm.sendToAll && (
                 <>
@@ -391,7 +405,7 @@ export default function RHDocumentos() {
                   checked={noticeForm.sendToAll}
                   onCheckedChange={(v) => setNoticeForm(f => ({ ...f, sendToAll: !!v, employee_ids: [] }))}
                 />
-                <label htmlFor="sendAll" className="text-sm font-medium cursor-pointer">Enviar para todos ({activeEmployees.length})</label>
+                <label htmlFor="sendAll" className="text-sm font-medium cursor-pointer">Enviar para {everyoneLabel} ({activeEmployees.length})</label>
               </div>
               {!noticeForm.sendToAll && (
                 <div className="max-h-40 overflow-y-auto border rounded-lg p-2 space-y-1">

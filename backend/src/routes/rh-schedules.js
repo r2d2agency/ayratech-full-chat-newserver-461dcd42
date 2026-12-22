@@ -5,6 +5,7 @@ import { query } from '../db.js';
 import { recordPunchOnce } from '../lib/punch-write.js';
 import { authenticate } from '../middleware/auth.js';
 import { logError } from '../logger.js';
+import { cleanCnpj, ensureCompanySchema, linkOn, loadLinks } from '../lib/rh-companies.js';
 
 const router = express.Router();
 
@@ -481,15 +482,22 @@ router.get('/afd/export', authenticate, async (req, res) => {
   try {
     await ensureTables();
     const orgId = await getUserOrgId(req.userId);
-    const { start, end } = req.query;
+    const { start, end, company_id } = req.query;
     if (!start || !end) return res.status(400).json({ error: 'start e end são obrigatórios (YYYY-MM-DD)' });
+
+    // O AFD é de um empregador só: com empresas cadastradas, sai um por CNPJ.
+    await ensureCompanySchema();
+    const companies = (await query(`SELECT id, legal_name, cnpj FROM rh_companies WHERE organization_id=$1`, [orgId])).rows;
+    const company = companies.find((c) => c.id === company_id) || null;
+    if (companies.length && !company) return res.status(400).json({ error: 'Escolha a empresa do AFD' });
 
     // `toISOString()` e UTC do servidor; entre 21:00 e 23:59 de Brasilia o AFD
     // era emitido com a data do dia seguinte.
     const afdNow = new Date(new Date().getTime() + (-3 * 60 + new Date().getTimezoneOffset()) * 60000);
-    const org = await query(`SELECT name, cnpj FROM organizations WHERE id=$1`, [orgId]);
-    const punches = await query(
-      `SELECT tp.*, e.cpf, e.pis, e.full_name
+    const org = await query(`SELECT name FROM organizations WHERE id=$1`, [orgId]);
+    const allPunches = await query(
+      `SELECT tp.*, e.cpf, e.pis_pasep AS pis, e.full_name,
+              to_char(tp.punched_at AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD') AS civil_date
        FROM time_punches tp
        JOIN employees e ON e.id = tp.employee_id
        WHERE tp.organization_id = $1
@@ -498,11 +506,19 @@ router.get('/afd/export', authenticate, async (req, res) => {
       [orgId, start, end]
     );
 
+    // Vale a empresa do dia da batida, e não a atual.
+    const links = company ? await loadLinks(orgId) : null;
+    const punches = {
+      rows: company
+        ? allPunches.rows.filter((p) => linkOn(links.get(p.employee_id) || [], p.civil_date)?.company_id === company.id)
+        : allPunches.rows,
+    };
+
     const now = afdNow;
     const lines = [];
     let nsr = 1;
-    const cnpj = pad(onlyDigits(org.rows[0]?.cnpj), 14);
-    const empName = padR(org.rows[0]?.name || 'EMPREGADOR', 150);
+    const cnpj = pad(cleanCnpj(company?.cnpj), 14);
+    const empName = padR(company?.legal_name || org.rows[0]?.name || 'EMPREGADOR', 150);
 
     // Header (tipo 1)
     lines.push(

@@ -12,6 +12,7 @@ import { Plus, Trash2, Download, Copy, Monitor, ExternalLink } from "lucide-reac
 import { useTotemDevices, useCreateTotemDevice, useDeleteTotemDevice } from "@/hooks/use-rh-schedules";
 import { toast } from "sonner";
 import { API_URL, getAuthToken } from "@/lib/api";
+import { companyName, formatCompanyCnpj, useCompanies } from "@/hooks/use-companies";
 
 export default function RHAFD() {
   const [open, setOpen] = useState(false);
@@ -21,6 +22,8 @@ export default function RHAFD() {
     end: new Date().toISOString().slice(0,10),
   });
 
+  const { data: companies = [], isLoading: loadingCompanies } = useCompanies();
+  const [companyId, setCompanyId] = useState("");
   const { data: devices = [] } = useTotemDevices();
   const create = useCreateTotemDevice();
   const del = useDeleteTotemDevice();
@@ -40,15 +43,15 @@ export default function RHAFD() {
     const token = getAuthToken();
     const base = API_URL || '';
     try {
-      const res = await fetch(`${base}/api/rh/afd/export?start=${range.start}&end=${range.end}`, {
+      const res = await fetch(`${base}/api/rh/afd/export?start=${range.start}&end=${range.end}${companyId ? `&company_id=${companyId}` : ''}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (!res.ok) throw new Error(await res.text());
+      if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || 'falha no servidor');
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `AFD_${range.start}_${range.end}.txt`;
+      a.download = `AFD_${companies.find((c) => c.id === companyId)?.cnpj || ''}${companyId ? '_' : ''}${range.start}_${range.end}.txt`;
       document.body.appendChild(a); a.click(); a.remove();
       URL.revokeObjectURL(url);
       toast.success('AFD exportado');
@@ -79,9 +82,20 @@ export default function RHAFD() {
                 <Label>Fim</Label>
                 <Input type="date" value={range.end} onChange={e => setRange({ ...range, end: e.target.value })} />
               </div>
-              <Button onClick={downloadAFD}><Download className="h-4 w-4 mr-1" /> Baixar AFD</Button>
+              {companies.length > 0 && (
+                <div>
+                  <Label>Empresa</Label>
+                  <Select value={companyId} onValueChange={setCompanyId}>
+                    <SelectTrigger className="w-72" aria-label="Empresa do AFD"><SelectValue placeholder="Selecione a empresa" /></SelectTrigger>
+                    <SelectContent>
+                      {companies.map((c) => <SelectItem key={c.id} value={c.id}>{companyName(c)} • {formatCompanyCnpj(c.cnpj)}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+              <Button onClick={downloadAFD} disabled={loadingCompanies || (companies.length > 0 && !companyId)}><Download className="h-4 w-4 mr-1" /> Baixar AFD</Button>
             </div>
-            <p className="text-xs text-muted-foreground mt-2">Formato NSR|Tipo|Conteúdo conforme layout REP-P (Portaria 671/2021).</p>
+            <p className="text-xs text-muted-foreground mt-2">Formato NSR|Tipo|Conteúdo conforme layout REP-P (Portaria 671/2021).{companies.length > 0 && ' Um arquivo por empresa; quem está sem empresa não entra.'}</p>
           </CardContent>
         </Card>
 

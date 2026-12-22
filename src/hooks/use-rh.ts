@@ -373,6 +373,8 @@ export type CartaoPonto = {
     work_schedule?: string;
     termination_date?: string | null; // só quando o status é desligado
   };
+  /** Empregador no período; mais de um quando houve transferência. Vazio = sem empresa definida. */
+  employers?: Array<{ legal_name: string; cnpj: string; from: string; to: string }>;
   period: { start: string; end: string };
   days: CartaoDay[];
   totals: {

@@ -14,6 +14,9 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Checkbox } from "@/components/ui/checkbox";
+import { AssignCompanyDialog } from "@/components/rh/AssignCompanyDialog";
+import { CompanyFilter } from "@/components/rh/CompanyFilter";
+import { useCompanyFilter } from "@/hooks/use-companies";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useToast } from "@/hooks/use-toast";
 import { Switch } from "@/components/ui/switch";
@@ -274,6 +277,8 @@ export default function RHColaboradores() {
   const [importExportOpen, setImportExportOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const { toast } = useToast();
+  const companyFilter = useCompanyFilter();
+  const [assignCompanyOpen, setAssignCompanyOpen] = useState(false);
 
   const { data: rawEmployees = [], isLoading } = useEmployees({
     search: search || undefined,
@@ -283,10 +288,11 @@ export default function RHColaboradores() {
   const { data: allEmployeesForSupervisor = [] } = useEmployees({});
 
   const employees = useMemo(() => {
-    if (profileFilter === "all") return rawEmployees;
-    if (profileFilter === "promotor_access") return rawEmployees.filter((e: any) => e.promotor_access);
-    return rawEmployees.filter((e: any) => e.worker_profile === profileFilter);
-  }, [rawEmployees, profileFilter]);
+    const list = rawEmployees.filter((e: any) => companyFilter.matches(e.id));
+    if (profileFilter === "all") return list;
+    if (profileFilter === "promotor_access") return list.filter((e: any) => e.promotor_access);
+    return list.filter((e: any) => e.worker_profile === profileFilter);
+  }, [rawEmployees, profileFilter, companyFilter.matches]);
   const { data: departments = [] } = useRhDepartments();
   const { data: allBranches = [] } = usePDVs(); // Usando PDVs & Sedes unificados
   const branches = useMemo(() => {
@@ -470,6 +476,9 @@ export default function RHColaboradores() {
           </div>
           <div className="flex gap-2">
             {selectedIds.length > 0 && (
+              <Button variant="outline" onClick={() => setAssignCompanyOpen(true)}>Definir empresa ({selectedIds.length})</Button>
+            )}
+            {selectedIds.length > 0 && (
               <Button variant="destructive" onClick={handleBulkDelete} className="gap-2">
                 <Trash2 className="h-4 w-4" /> Apagar Permanentemente ({selectedIds.length})
               </Button>
@@ -525,6 +534,8 @@ export default function RHColaboradores() {
               <SelectItem value="operacional">Operacional</SelectItem>
             </SelectContent>
           </Select>
+          {/* Limpa a seleção: ninguém fora da tela entra numa ação em lote. */}
+          <CompanyFilter companies={companyFilter.companies} value={companyFilter.value} onChange={(v) => { companyFilter.setValue(v); setSelectedIds([]); }} />
           <Button variant="outline" size="icon" onClick={() => setShowSensitive(!showSensitive)} title={showSensitive ? "Ocultar dados sensíveis" : "Mostrar dados sensíveis"}>
             {showSensitive ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
           </Button>
@@ -569,7 +580,7 @@ export default function RHColaboradores() {
                         <UserCircle className="h-8 w-8 text-muted-foreground" />
                         <div>
                           <p className="font-medium">{emp.full_name}</p>
-                          <p className="text-xs text-muted-foreground">{emp.email}</p>
+                          <p className="text-xs text-muted-foreground">{[emp.email, companyFilter.nameOf(emp.id)].filter(Boolean).join(" • ")}</p>
                         </div>
                       </div>
                     </TableCell>
@@ -595,6 +606,13 @@ export default function RHColaboradores() {
           </CardContent>
         </Card>
       </div>
+
+      <AssignCompanyDialog
+        employeeIds={selectedIds}
+        open={assignCompanyOpen}
+        onClose={() => setAssignCompanyOpen(false)}
+        onDone={() => { setAssignCompanyOpen(false); setSelectedIds([]); }}
+      />
 
       {/* Employee Dialog */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>

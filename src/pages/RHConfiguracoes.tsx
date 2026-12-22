@@ -1,12 +1,15 @@
 import React from "react";
+import { useSearchParams } from "react-router-dom";
 import { MainLayout } from "@/components/layout/MainLayout";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Settings, Clock, Shield } from "lucide-react";
+import { Building2, Clock } from "lucide-react";
+import { CompaniesPanel } from "@/components/rh/CompaniesPanel";
 import { WorkSchedulePanel } from "@/components/settings/WorkSchedulePanel";
 import { useAuth } from "@/contexts/AuthContext";
 
 export default function RHConfiguracoes() {
   const { user } = useAuth();
+  const [searchParams] = useSearchParams();
   const isAdminOrOwner = user?.role === 'owner' || user?.role === 'admin';
 
   return (
@@ -19,15 +22,15 @@ export default function RHConfiguracoes() {
           </p>
         </div>
 
-        <Tabs defaultValue="ponto" className="w-full">
+        <Tabs defaultValue={searchParams.get("aba") === "empresas" ? "empresas" : "ponto"} className="w-full">
           <TabsList className="grid w-full grid-cols-2 lg:w-[400px]">
             <TabsTrigger value="ponto" className="flex items-center gap-2">
               <Clock className="h-4 w-4" />
               Ponto & Horário
             </TabsTrigger>
-            <TabsTrigger value="geral" className="flex items-center gap-2">
-              <Settings className="h-4 w-4" />
-              Geral
+            <TabsTrigger value="empresas" className="flex items-center gap-2">
+              <Building2 className="h-4 w-4" />
+              Empresas
             </TabsTrigger>
           </TabsList>
 
@@ -35,10 +38,8 @@ export default function RHConfiguracoes() {
             <WorkSchedulePanel />
           </TabsContent>
 
-          <TabsContent value="geral" className="mt-6">
-            <div className="rounded-lg border border-dashed p-8 text-center text-muted-foreground">
-              Configurações gerais de RH em breve.
-            </div>
+          <TabsContent value="empresas" className="mt-6">
+            <CompaniesPanel />
           </TabsContent>
         </Tabs>
       </div>

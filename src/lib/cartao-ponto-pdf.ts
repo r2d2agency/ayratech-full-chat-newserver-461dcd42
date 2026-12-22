@@ -1,6 +1,7 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import type { CartaoPonto, CartaoDay } from '@/hooks/use-rh';
+import { formatCompanyCnpj } from '@/hooks/use-companies';
 
 // O PDF consome exatamente os dados que a tela exibe: nada é recalculado aqui.
 // Se a grade mudou, o PDF muda junto, porque os dois leem o mesmo objeto.
@@ -85,8 +86,15 @@ function drawCartaoPonto(doc: jsPDF, data: CartaoPonto) {
     margin,
     y + 16,
   );
+  // Empregador. Com transferência no meio do período, uma linha por empresa.
+  const employers = data.employers || [];
+  const br = (date: string) => date.split('-').reverse().join('/');
+  employers.forEach((e, i) => {
+    const dates = employers.length > 1 ? ` (${br(e.from)} a ${br(e.to)})` : '';
+    doc.text(`Empregador: ${e.legal_name}  |  CNPJ ${formatCompanyCnpj(e.cnpj)}${dates}`, margin, y + 21 + i * 5);
+  });
   doc.setTextColor(0);
-  y += 24;
+  y += 24 + employers.length * 5;
 
   const body = data.days.map((day) => [
     dayLabel(day),

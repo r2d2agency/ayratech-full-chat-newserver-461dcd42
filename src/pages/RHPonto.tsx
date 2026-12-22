@@ -28,6 +28,8 @@ import { PeriodCloseDialog } from "@/components/rh/PeriodCloseDialog";
 import { PunchDuplicatesPanel } from "@/components/rh/PunchDuplicatesPanel";
 import { OvertimeRequestsPanel, useOvertimePendingCount } from "@/components/rh/OvertimeRequestsPanel";
 import { format, startOfWeek, endOfWeek, startOfMonth, endOfMonth, subDays, subMonths } from "date-fns";
+import { CompanyFilter } from "@/components/rh/CompanyFilter";
+import { useCompanyFilter } from "@/hooks/use-companies";
 import { exportCartaoPontoPdf, exportCartoesPontoLotePdf, medicalLabel } from "@/lib/cartao-ponto-pdf";
 import { api } from "@/lib/api";
 import * as XLSX from "xlsx";
@@ -204,11 +206,18 @@ export default function RHPonto() {
     return getPeriodDates(periodPreset);
   }, [periodPreset, customStart, customEnd]);
 
-  const { data: records = [], isLoading } = useTimeRecords({ employee_id: employeeFilter || undefined, start_date: startDate, end_date: endDate });
-  const { data: appPunches = [], isLoading: loadingPunches } = useAppPunches({ employee_id: employeeFilter || undefined, start_date: startDate, end_date: endDate });
-  const { data: consolidated = [], isLoading: loadingConsolidated } = useConsolidatedTimesheet({ employee_id: employeeFilter || undefined, start_date: startDate, end_date: endDate });
-  const { data: divergences = [] } = usePunchDivergences({ start_date: startDate, end_date: endDate });
-  const { data: employees = [] } = useEmployees({ status: "ativo" });
+  const companyFilter = useCompanyFilter();
+  const { matches: inCompany } = companyFilter;
+  const { data: allRecords = [], isLoading } = useTimeRecords({ employee_id: employeeFilter || undefined, start_date: startDate, end_date: endDate });
+  const { data: allAppPunches = [], isLoading: loadingPunches } = useAppPunches({ employee_id: employeeFilter || undefined, start_date: startDate, end_date: endDate });
+  const { data: allConsolidated = [], isLoading: loadingConsolidated } = useConsolidatedTimesheet({ employee_id: employeeFilter || undefined, start_date: startDate, end_date: endDate });
+  const { data: allDivergences = [] } = usePunchDivergences({ start_date: startDate, end_date: endDate });
+  const { data: allActiveEmployees = [] } = useEmployees({ status: "ativo" });
+  const records = useMemo(() => allRecords.filter((r: any) => inCompany(r.employee_id)), [allRecords, inCompany]);
+  const appPunches = useMemo(() => allAppPunches.filter((p: any) => inCompany(p.employee_id)), [allAppPunches, inCompany]);
+  const consolidated = useMemo(() => allConsolidated.filter((c: any) => inCompany(c.employee_id)), [allConsolidated, inCompany]);
+  const divergences = useMemo(() => allDivergences.filter((d: any) => inCompany(d.employee_id)), [allDivergences, inCompany]);
+  const employees = useMemo(() => allActiveEmployees.filter((e: any) => inCompany(e.id)), [allActiveEmployees, inCompany]);
   const saveMut = useSaveTimeRecord();
   const createPunchMut = useCreatePunch();
   const updatePunchMut = useUpdatePunch();
@@ -254,11 +263,21 @@ export default function RHPonto() {
   const cartaoUpdateMut = useCartaoPontoUpdate();
   const periodCloseMut = usePeriodClose();
   const periodCloseActiveMut = usePeriodCloseActive();
-  const { data: activeClosureStatuses = [], isLoading: loadingActiveClosureStatuses } =
+  const { data: allClosureStatuses = [], isLoading: loadingActiveClosureStatuses } =
     usePeriodCloseActiveStatus(closeActiveReferenceMonth, closeActiveDialogOpen);
-  const { data: closedEmployees = [], isLoading: loadingClosedTabStatuses, error: closedTabError } =
+  const { data: allClosedEmployees = [], isLoading: loadingClosedTabStatuses, error: closedTabError } =
     useClosedPeriods(closedTabMonth, activeTab === 'closed');
-  const { data: cartaoPeople = [] } = useEmployees();
+  const { data: allPeople = [] } = useEmployees();
+  const activeClosureStatuses = useMemo(() => allClosureStatuses.filter((e) => inCompany(e.id)), [allClosureStatuses, inCompany]);
+  const closedEmployees = useMemo(() => allClosedEmployees.filter((e) => inCompany(e.id)), [allClosedEmployees, inCompany]);
+  const cartaoPeople = useMemo(() => allPeople.filter((e: any) => inCompany(e.id)), [allPeople, inCompany]);
+  const changeCompany = (value: string) => {
+    companyFilter.setValue(value);
+    // A pessoa escolhida pode não ser da nova empresa.
+    setEmployeeFilter("");
+    setCartaoEmployee("");
+    setSelectedCloseEmployeeIds([]);
+  };
   const [periodCloseOpen, setPeriodCloseOpen] = useState(false);
   const filteredActiveClosureStatuses = useMemo(() => {
     const search = closeActiveSearch.trim().toLocaleLowerCase();
@@ -340,7 +359,9 @@ export default function RHPonto() {
       return;
     }
     const monthLabel = reference_month.split('-').reverse().join('/');
-    const employeeIds = closeActiveMode === 'selected' ? selectedCloseEmployeeIds : undefined;
+    // Com filtro de empresa, "Todos" são só os dela: a lista vai explícita.
+    const employeeIds = closeActiveMode === 'selected' ? selectedCloseEmployeeIds
+      : companyFilter.active ? activeClosureStatuses.filter((employee) => !employee.closed).map((employee) => employee.id) : undefined;
     const targetCount = closeActiveMode === 'selected'
       ? employeeIds?.length || 0
       : activeClosureStatuses.filter((employee) => !employee.closed).length;
@@ -348,7 +369,7 @@ export default function RHPonto() {
       toast({ title: "Selecione ao menos um colaborador ainda não fechado", variant: "destructive" });
       return;
     }
-    const targetDescription = closeActiveMode === 'all' ? 'todos os colaboradores ativos ainda abertos' : `${targetCount} colaborador(es) selecionado(s)`;
+    const targetDescription = closeActiveMode === 'all' ? `todos os colaboradores ativos ainda abertos${companyFilter.label ? ` de ${companyFilter.label}` : ''}` : `${targetCount} colaborador(es) selecionado(s)`;
     if (!window.confirm(`Fechar o mês ${monthLabel} para ${targetDescription}? Esta ação bloqueia ajustes de ponto até reabrir o período.`)) return;
     periodCloseActiveMut.mutate(
       { reference_month, employee_ids: employeeIds },
@@ -750,6 +771,7 @@ export default function RHPonto() {
         </div>
 
         <div className="flex flex-col sm:flex-row gap-2 items-start sm:items-center">
+          <CompanyFilter companies={companyFilter.companies} value={companyFilter.value} onChange={changeCompany} />
           <Select value={employeeFilter || "__all__"} onValueChange={v => setEmployeeFilter(v === "__all__" ? "" : v)}>
             <SelectTrigger className="w-60"><SelectValue placeholder="Todos os colaboradores" /></SelectTrigger>
             <SelectContent>
@@ -1536,7 +1558,7 @@ export default function RHPonto() {
                 <RadioGroupItem id="close-active-all" value="all" className="mt-0.5" />
                 <span>
                   <span className="block font-medium">Todos</span>
-                  <span className="text-xs text-muted-foreground">Todos os ativos ainda não fechados</span>
+                  <span className="text-xs text-muted-foreground">Todos os ativos ainda não fechados{companyFilter.label && ` de ${companyFilter.label}`}</span>
                 </span>
               </Label>
               <Label

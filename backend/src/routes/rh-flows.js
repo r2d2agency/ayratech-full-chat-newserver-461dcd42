@@ -3,6 +3,7 @@ import express from 'express';
 import { query } from '../db.js';
 import { authenticate } from '../middleware/auth.js';
 import { logError } from '../logger.js';
+import { employersInPeriod } from '../lib/rh-companies.js';
 
 const router = express.Router();
 router.use(authenticate);
@@ -233,6 +234,12 @@ router.post('/esocial/:id/generate-xml', async (req, res) => {
   try {
     const ev = (await query(`SELECT ev.*, e.* FROM esocial_events ev LEFT JOIN employees e ON e.id = ev.employee_id WHERE ev.id=$1`, [req.params.id])).rows[0];
     if (!ev) return res.status(404).json({ error: 'Evento não encontrado' });
+    // Empregador = empresa da pessoa na data do evento. O CNPJ da ficha é o do
+    // próprio colaborador PJ e só fica como antes para quem não tem empresa.
+    const payload = ev.payload || {};
+    const eventDate = String(payload.termination_date || payload.admission_date || new Date().toISOString()).slice(0, 10);
+    const employer = ev.employee_id && (await employersInPeriod(ev.organization_id, ev.employee_id, eventDate, eventDate))[0];
+    if (employer) ev.payload = { ...payload, cnpj: employer.cnpj };
     const xml = buildEsocialXml(ev);
     await query(`UPDATE esocial_events SET xml_content=$2, status='gerado', updated_at=NOW() WHERE id=$1`, [req.params.id, xml]);
     res.json({ ok: true, xml });

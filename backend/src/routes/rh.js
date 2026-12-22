@@ -22,6 +22,7 @@ import { vacationStatusFor } from '../lib/vacation-status.js';
 import { medicalDay } from '../lib/medical-day.js';
 import { closureRange, isClosedOn, planClosure } from '../lib/period-closure.js';
 import { listAppDevices } from '../lib/app-devices.js';
+import { employersInPeriod } from '../lib/rh-companies.js';
 import { listDuplicates, removeDuplicates, restoreBatch } from '../lib/punch-duplicates.js';
 
 
@@ -1856,6 +1857,8 @@ router.get('/ponto/cartao', async (req, res) => {
     const lastDay = [employee.termination_date, employee.termination_date && employee.last_punch_date].filter(Boolean).sort().pop() || null;
     const periodEnd = lastDay && lastDay < end ? lastDay : end;
 
+    const period = periodStart <= periodEnd ? { start: periodStart, end: periodEnd } : { start, end };
+    const employers = await employersInPeriod(orgId, employee_id, period.start, period.end);
     const tolerance = await getCartaoTolerance(orgId, employee_id);
 
     const closedRes = await query(
@@ -1902,7 +1905,8 @@ router.get('/ponto/cartao', async (req, res) => {
         admission_date: admissionDate,
         termination_date: employee.termination_date || null,
       },
-      period: periodStart <= periodEnd ? { start: periodStart, end: periodEnd } : { start, end },
+      employers,
+      period,
       days,
       totals: periodTotals,
       // Saldo is worked minus what the employee's own schedule says those days
