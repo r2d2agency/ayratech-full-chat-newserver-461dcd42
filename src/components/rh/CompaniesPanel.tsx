@@ -43,7 +43,7 @@ export function CompaniesPanel() {
       <CardHeader className="flex flex-row items-start justify-between gap-3">
         <div>
           <CardTitle className="text-base flex items-center gap-2"><Building2 className="h-4 w-4 text-primary" /> Empresas (CNPJs)</CardTitle>
-          <CardDescription>A razão social e o CNPJ da empresa de cada colaborador saem no cartão de ponto, no AFD e no eSocial. Para ligar as pessoas, selecione em Colaboradores e toque em "Definir empresa".</CardDescription>
+          <CardDescription>A razão social e o CNPJ da empresa de cada colaborador saem no cartão de ponto, no AFD e no eSocial. Para ligar as pessoas, abra a ficha em Colaboradores ou selecione várias e toque em "Definir empresa".</CardDescription>
         </div>
         <Button size="sm" className="gap-1 shrink-0" onClick={() => setForm({ ...EMPTY })}><Plus className="h-4 w-4" /> Nova empresa</Button>
       </CardHeader>

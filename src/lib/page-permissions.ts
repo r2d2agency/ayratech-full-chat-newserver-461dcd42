@@ -203,6 +203,7 @@ export const ROUTE_PERMISSION_KEYS: Record<string, string> = {
   '/rh/rastreamento': 'rh_rastreamento',
   '/rh/ajuda': 'rh_ajuda',
   '/rh/configuracoes': 'rh_configuracoes',
+  '/rh/empresas': 'rh_configuracoes',
   '/rh/logs': 'rh_logs',
   '/rh/changelog': 'rh_changelog',
   '/rh/pdvs': 'rh_pdvs',

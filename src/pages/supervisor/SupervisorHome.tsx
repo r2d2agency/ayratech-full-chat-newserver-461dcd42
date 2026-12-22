@@ -3,8 +3,9 @@ import { SupervisorLayout } from './SupervisorLayout';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import {
-  Route, Calendar, Users, Clock, MapPin, FileText,
+  Route, Calendar, Users, Clock, MapPin, FileText, Store,
 } from 'lucide-react';
+import { useSupervisorWeek } from '@/hooks/use-supervisor';
 
 const tiles = [
   { label: 'Rotas', icon: Route, path: '/supervisor/rotas', desc: 'Supervisionar e ajustar rotas' },
@@ -16,13 +17,19 @@ const tiles = [
 
 export default function SupervisorHome() {
   const navigate = useNavigate();
+  const { data: week } = useSupervisorWeek();
+  const missing = week?.pdvs?.filter((p) => p.missing > 0).length || 0;
+  const postponed = week?.pdvs?.filter((p) => p.postponed).length || 0;
+  const shown = week?.enabled
+    ? [{ label: 'Semana das lojas', icon: Store, path: '/supervisor/semana', desc: `${missing} faltando • ${postponed} adiada(s)` }, ...tiles]
+    : tiles;
   return (
     <SupervisorLayout>
       <div className="p-4 max-w-lg mx-auto space-y-4">
         <h1 className="text-lg font-bold">Painel de Supervisão</h1>
         <p className="text-sm text-muted-foreground">Administração de merchandising dos liderados</p>
         <div className="grid grid-cols-2 gap-3">
-          {tiles.map((t) => (
+          {shown.map((t) => (
             <Card key={t.path} className="cursor-pointer hover:border-primary/40" onClick={() => navigate(t.path)}>
               <CardContent className="p-4 flex flex-col gap-2">
                 <t.icon className="h-6 w-6 text-primary" />

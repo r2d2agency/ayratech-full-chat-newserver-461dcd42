@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildChosenRoute, pdvRows, weekStartOf, type MyPdvs } from '../src/lib/my-pdvs.ts';
 import { applyActionsToHome, saoPauloDate } from '../src/lib/offline-overlay.ts';
+import { findBlockingCall } from '../src/lib/offline-queue-rules.ts';
 import { routeProgress } from '../src/lib/route-pending.ts';
 
 const today = '2026-12-23'; // quarta
@@ -58,4 +59,31 @@ test('loja escolhida sem internet vira rota de hoje na tela inicial', () => {
   assert.deepEqual([out.active_route?.id, out.has_routes_today, out.pdv_visits.length], [c.summary.id, true, 1]);
   // Depois que o servidor devolve a rota, ela não aparece duas vezes.
   assert.equal(applyActionsToHome({ ...home, today_routes: [{ ...c.summary, status: 'in_progress', checkin_at: at }] }, [action]).today_routes.length, 1);
+});
+
+test('adiar sem internet fecha a visita e a loja pode ser retomada no mesmo dia', () => {
+  const day = saoPauloDate();
+  const t = (min: number) => new Date(Date.now() + min * 60_000).toISOString();
+  const route = { id: 'r1', pdv_id: 'x', pdv_name: 'x', status: 'scheduled', visit_date: day, slot_key: '00:00', promoter_id: 'eu' };
+  const home = { employee: { id: 'eu' }, today_routes: [route], pdv_visits: [], today_punches: [] };
+  const acts: any[] = [
+    { type: 'checkin', routeId: 'r1', pdvId: 'x', slotKey: '00:00', timestamp: t(1) },
+    { type: 'postponed', routeId: 'r1', pdvId: 'x', slotKey: '00:00', timestamp: t(2), payload: { reason: 'Caminhão não descarregou' } },
+  ];
+  const after = applyActionsToHome(home, acts);
+  assert.deepEqual([after.today_routes[0].status, after.active_route, after.next_route, !!after.pdv_visits[0].checkout_at], ['postponed', null, null, true]);
+  const d = data([pdv('x', { visits_per_week: 1 })], { today: day, week_start: weekStartOf(day) });
+  const row = pdvRows(d, after.today_routes, day)[0];
+  assert.deepEqual([row.state, row.route, row.postponed?.reason], ['postponed', null, 'Caminhão não descarregou']);
+  let n = 0;
+  const c = buildChosenRoute(d, d.pdvs![0], day, 'eu', () => `n${n++}`);
+  const back = applyActionsToHome(home, [...acts, { type: 'checkin', routeId: c.summary.id, pdvId: 'x', slotKey: '00:00', timestamp: t(3), payload: { localRoute: c.summary } }]);
+  assert.deepEqual([back.active_route.id, back.pdv_visits.length, back.pdv_visits[0].checkout_at], [c.summary.id, 1, null]);
+  assert.equal(pdvRows(d, back.today_routes, day)[0].state, 'open');
+});
+
+test('adiamento na fila espera o check-in da mesma rota', () => {
+  const base = '/api/merch/promotor/routes/r1';
+  const all = [{ id: 1, url: `${base}/checkin`, body: { pdv_id: 'x' } }, { id: 2, url: `${base}/postpone`, body: {} }];
+  assert.equal(findBlockingCall(all[1], all)?.id, 1);
 });

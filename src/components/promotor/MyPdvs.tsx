@@ -20,6 +20,7 @@ export function useMyPdvs() {
 
 const BADGE: Record<PdvRow["state"], { label: string; className: string }> = {
   open: { label: "Em aberto", className: "bg-orange-500/20 text-orange-700" },
+  postponed: { label: "Adiada", className: "bg-amber-400/30 text-amber-800 dark:text-amber-300" },
   missing: { label: "Falta visitar", className: "bg-blue-500/20 text-blue-700" },
   free: { label: "Disponível", className: "bg-muted text-foreground" },
   met: { label: "Meta cumprida", className: "bg-green-500/20 text-green-700" },
@@ -58,6 +59,11 @@ export function MyPdvs({ data, todayRoutes, busyId, onChoose }: { data: MyPdvsDa
               <p className="text-xs text-muted-foreground mt-0.5 truncate">
                 {[row.goal ? `${row.done} de ${row.goal} na semana` : row.done ? `${row.done} na semana` : null, `${row.pdv.product_ids.length} itens`, row.pdv.city].filter(Boolean).join(" • ")}
               </p>
+              {row.postponed && (
+                <p className="text-xs text-amber-700 dark:text-amber-300 mt-0.5">
+                  Adiada em {row.postponed.date.slice(8, 10)}/{row.postponed.date.slice(5, 7)}{row.postponed.by ? ` por ${row.postponed.by}` : ""}: {row.postponed.reason}
+                </p>
+              )}
               {row.teammate && (
                 <p className="text-xs text-amber-600 mt-0.5">
                   {row.teammate.status === "in_progress" ? `${row.teammate.name} está atendendo agora` : `Atendida hoje por ${row.teammate.name}`}

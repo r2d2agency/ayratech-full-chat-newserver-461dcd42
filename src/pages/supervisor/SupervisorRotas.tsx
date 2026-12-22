@@ -19,7 +19,7 @@ const STATUS_COLORS: Record<string, string> = {
   in_progress: 'bg-orange-500/10 text-orange-700 dark:text-orange-400',
   completed: 'bg-green-500/10 text-green-700 dark:text-green-400',
   confirmed: 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-400',
-  auto_closed: 'bg-amber-400/30 text-amber-800 dark:text-amber-300', not_done: 'bg-red-500/10 text-red-700 dark:text-red-400',
+  postponed: 'bg-amber-400/30 text-amber-800 dark:text-amber-300', auto_closed: 'bg-amber-400/30 text-amber-800 dark:text-amber-300', not_done: 'bg-red-500/10 text-red-700 dark:text-red-400',
   cancelled: 'bg-gray-400/10 text-gray-600 dark:text-gray-400',
 };
 
@@ -28,7 +28,7 @@ const STATUS_LABELS: Record<string, string> = {
   in_progress: 'Em execução',
   completed: 'Concluída',
   confirmed: 'Confirmada',
-  auto_closed: 'Finalizada pelo sistema', not_done: 'Não realizada',
+  postponed: 'Adiada', auto_closed: 'Finalizada pelo sistema', not_done: 'Não realizada',
   cancelled: 'Cancelada',
 };
 

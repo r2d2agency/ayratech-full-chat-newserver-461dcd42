@@ -1,5 +1,6 @@
 import { useState, useMemo, useCallback, useEffect, useRef } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { CompanySummary } from "@/components/rh/CompanySummary";
 import { Cake } from "lucide-react";
 import { MainLayout } from "@/components/layout/MainLayout";
 import { useRhDashboard, useEmployees, useCreateVacation, useCreateMedicalCertificate, useValidateMedicalCertificate, useMedicalCertificates, useVacations, useFacialAlerts } from "@/hooks/use-rh";
@@ -252,6 +253,7 @@ export default function RHDashboard() {
     && String(c.absence_start).slice(0, 10) <= certForm.absence_end && String(c.absence_end).slice(0, 10) >= certForm.absence_start);
 
   const overtimePendingCount = useOvertimePendingCount();
+  const navigate = useNavigate();
   const summary = dashboard?.summary || {};
   const lateArrivals = dashboard?.late_arrivals || [];
   const absencesToday = dashboard?.absences_today || [];
@@ -420,6 +422,8 @@ export default function RHDashboard() {
             </Card>
           ))}
         </div>
+
+        <CompanySummary onOpen={(id, status) => navigate(`/rh/colaboradores?empresa=${id}&status=${status}`)} />
 
         <Tabs value={activeTab} onValueChange={setActiveTab}>
           <TabsList>

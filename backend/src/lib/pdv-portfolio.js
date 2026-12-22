@@ -9,6 +9,7 @@ import { logError, logWarn } from '../logger.js';
 import { once } from './once.js';
 import { resolveOfflineInstant, saoPauloDateStr } from './offline-instant.js';
 import { canWorkRoute } from './route-executor.js';
+import { pendingPostponed, postponedInfo } from './route-postpone.js';
 
 const SETTING_KEY = 'single_brand_config';
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -26,6 +27,9 @@ export const ensurePortfolioSchema = once(async () => {
   await query(`CREATE INDEX IF NOT EXISTS idx_portfolio_org ON promoter_pdv_portfolio(organization_id, pdv_id)`);
   await query(`ALTER TABLE pdvs ADD COLUMN IF NOT EXISTS visits_per_week SMALLINT`);
   await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS self_started BOOLEAN DEFAULT false`);
+  await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS postponed_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS postponed_reason TEXT,
+    ADD COLUMN IF NOT EXISTS postponed_note TEXT, ADD COLUMN IF NOT EXISTS postponed_by UUID`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_merch_routes_postponed ON merch_routes(organization_id, pdv_id) WHERE status='postponed'`);
 });
 
 export async function readSingleBrandConfig(orgId) {
@@ -96,12 +100,17 @@ export async function myPdvs(employeeId) {
   await ensurePortfolioSchema();
   const today = saoPauloDateStr();
   const weekStart = weekStartOf(today);
+  const pending = await pendingPostponed(orgId);
+  // Loja adiada por ele aparece mesmo fora da carteira: é por ali que se retoma.
+  const mine = [...pending].filter(([, x]) => x.promoter_ids.includes(employeeId)).map(([id]) => id);
   const pdvs = (await query(
     `SELECT p.id, p.name, p.address, p.city, p.type, p.latitude, p.longitude, p.radius_meters, p.geofence_polygon,
             COALESCE(p.visits_per_week, 0)::int AS visits_per_week
-       FROM promoter_pdv_portfolio pp JOIN pdvs p ON p.id = pp.pdv_id
-      WHERE pp.employee_id=$1 AND p.organization_id=$2 AND p.active IS NOT FALSE ORDER BY p.name`,
-    [employeeId, orgId])).rows;
+       FROM pdvs p
+      WHERE p.organization_id=$2 AND p.active IS NOT FALSE
+        AND (p.id = ANY($3::uuid[]) OR EXISTS (SELECT 1 FROM promoter_pdv_portfolio pp WHERE pp.pdv_id=p.id AND pp.employee_id=$1))
+      ORDER BY p.name`,
+    [employeeId, orgId, mine])).rows;
   const ids = pdvs.map((p) => p.id);
   const [visits, mix, others, brand, checklist] = await Promise.all([
     weeklyVisits(orgId, weekStart, ids),
@@ -150,7 +159,7 @@ export async function myPdvs(employeeId) {
     products,
     pdvs: pdvs.map((p) => ({
       ...p, done_this_week: visits.get(p.id)?.done || 0, done_today: visits.get(p.id)?.today === true, product_ids: mixOf.get(p.id) || [],
-      teammate: others.rows.find((o) => o.pdv_id === p.id) || null,
+      teammate: others.rows.find((o) => o.pdv_id === p.id) || null, postponed: postponedInfo(pending.get(p.id)),
     })),
   };
 }
@@ -164,12 +173,13 @@ async function createChosenRoute({ routeId, employeeId, chosen, offlineAt }) {
   const config = await readSingleBrandConfig(orgId);
   if (!config.brand_id) return fail(403, 'SELF_START_DISABLED', 'A escolha de loja não está ativa. Fale com o supervisor.');
   const date = saoPauloDateStr(offlineAt || new Date());
+  const postponed = (await pendingPostponed(orgId, [pdv.id])).get(pdv.id);
   // Trabalho já feito sem internet entra mesmo que a carteira ou a opção tenham
   // mudado depois. Com internet, vale a situação de agora.
   if (!offlineAt) {
     if (!config.enabled) return fail(403, 'SELF_START_DISABLED', 'A escolha de loja não está ativa. Fale com o supervisor.');
     const linked = await query(`SELECT 1 FROM promoter_pdv_portfolio WHERE employee_id=$1 AND pdv_id=$2`, [employeeId, pdv.id]);
-    if (!linked.rows.length || pdv.active === false) return fail(403, 'PDV_NOT_IN_PORTFOLIO', 'Esta loja não está mais na sua carteira.');
+    if ((!linked.rows.length && !postponed?.promoter_ids.includes(employeeId)) || pdv.active === false) return fail(403, 'PDV_NOT_IN_PORTFOLIO', 'Esta loja não está mais na sua carteira.');
     const same = (await query(
       `SELECT status FROM merch_routes r WHERE r.pdv_id=$1 AND r.visit_date=$2 AND ${canWorkRoute('r', '$3')}
          AND r.status IN ('scheduled','confirmed','in_progress','completed')
@@ -186,9 +196,9 @@ async function createChosenRoute({ routeId, employeeId, chosen, offlineAt }) {
     const checklist = await activeChecklist(orgId, config.brand_id, q);
     const created = await q(
       `INSERT INTO merch_routes (id, organization_id, promoter_id, pdv_id, brand_id, checklist_id, visit_date,
-         estimated_duration_min, priority, visit_type, status, self_started)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,60,'normal','regular','scheduled',true) ON CONFLICT (id) DO NOTHING RETURNING id`,
-      [routeId, orgId, employeeId, pdv.id, config.brand_id, checklist?.id || null, date]);
+         estimated_duration_min, priority, visit_type, status, self_started, supervisor_id, notes)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,60,'normal','regular','scheduled',true,$8,$9) ON CONFLICT (id) DO NOTHING RETURNING id`,
+      [routeId, orgId, employeeId, pdv.id, config.brand_id, checklist?.id || null, date, postponed?.supervisor_id || null, postponed?.notes || null]);
     if (created.rows.length) {
       const ids = (Array.isArray(chosen.executions) ? chosen.executions : []).filter((e) => isUuid(e?.id) && isUuid(e?.product_id));
       // Os itens que o aparelho já mostra ficam com o id dele; o restante é o mix atual.
@@ -220,6 +230,16 @@ async function dropUnstartedRoute(routeId) {
   if (r.rows.length) await query(`DELETE FROM route_product_executions WHERE route_id=$1`, [routeId]);
 }
 
+/** Voltou no mesmo dia a uma loja adiada: a visita fechada no adiamento reabre. */
+async function reopenVisit(visitId, routeId) {
+  await query(
+    `UPDATE pdv_visits v SET checkout_at=NULL, status='active', updated_at=NOW()
+      WHERE v.id=$1 AND v.checkout_at IS NOT NULL
+        AND EXISTS (SELECT 1 FROM merch_routes r WHERE r.id=$2 AND r.checkin_at >= v.checkout_at)
+        AND NOT EXISTS (SELECT 1 FROM pdv_visit_routes l JOIN merch_routes o ON o.id=l.route_id
+                         WHERE l.visit_id=v.id AND o.id <> $2 AND o.status <> 'postponed')`, [visitId, routeId]);
+}
+
 /**
  * Antes do check-in: se o app mandou `chosen_pdv`, cria a rota escolhida. Vai
  * junto com o check-in (e não numa chamada própria) para a fila offline manter a
@@ -239,7 +259,11 @@ export async function startChosenPdv(req, res, next) {
     }
     const send = res.json.bind(res);
     res.json = (body) => {
-      if (res.statusCode < 400) return send(body);
+      if (res.statusCode < 400) {
+        if (!body?.visit_id) return send(body);
+        reopenVisit(body.visit_id, routeId).catch((e) => logWarn('portfolio.reopen_visit', { error: e?.message })).finally(() => send(body));
+        return res;
+      }
       dropUnstartedRoute(routeId).catch((e) => logError('portfolio.drop_unstarted', e)).finally(() => send(body));
       return res;
     };

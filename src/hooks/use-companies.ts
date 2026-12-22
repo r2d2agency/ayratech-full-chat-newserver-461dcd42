@@ -46,17 +46,17 @@ export const useSaveCompany = () => useCompanyMutation(({ id, ...body }: Partial
 export const useDeleteCompany = () => useCompanyMutation((id: string) => api(`/api/rh/companies/${id}`, { method: "DELETE" }));
 
 export const useAssignCompany = () => useCompanyMutation(
-  (body: { company_id: string; employee_ids: string[]; start_date?: string; whole_history?: boolean }) =>
-    api<{ count: number }>("/api/rh/companies/assign", { method: "POST", body }));
+  (body: { company_id: string; employee_ids: string[]; start_date?: string; whole_history?: boolean; only_missing?: boolean }) =>
+    api<{ count: number; kept: number }>("/api/rh/companies/assign", { method: "POST", body }));
 
 export const ALL_COMPANIES = "all";
 export const NO_COMPANY = "none";
 
 /** Filtro por empresa de uma tela. Sem empresas cadastradas, não filtra nada. */
-export function useCompanyFilter() {
+export function useCompanyFilter(initial = ALL_COMPANIES) {
   const { data: companies = [] } = useCompanies();
   const { data: current = {} } = useCurrentCompanies();
-  const [value, setValue] = useState(ALL_COMPANIES);
+  const [value, setValue] = useState(initial);
   const active = companies.length > 0 && value !== ALL_COMPANIES;
   const matches = useCallback((employeeId?: string | null) => {
     if (!active) return true;

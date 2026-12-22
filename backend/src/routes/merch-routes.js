@@ -25,6 +25,7 @@ import {
 import { ensureRouteExecutorColumn, routeExecutorReady, routeExecutor, canWorkRoute, routeIsMine, openTeammateVisits } from '../lib/route-executor.js';
 import { once } from '../lib/once.js';
 import { myPdvs, startChosenPdv } from '../lib/pdv-portfolio.js';
+import { postponeRoute, reactivateIfRescheduled } from '../lib/route-postpone.js';
 import { withPunchLock } from '../lib/punch-write.js';
 
 
@@ -1028,6 +1029,7 @@ router.put('/routes/:id', async (req, res) => {
       }
     }
 
+    await reactivateIfRescheduled(old, req.body.visit_date);
 
     // Remove internal field
     delete req.body._scope;
@@ -4375,6 +4377,9 @@ router.get('/promotor/my-pdvs', promotorAuth, async (req, res) => {
   try { res.json(await myPdvs(req.employeeId)); }
   catch (err) { logError('promotor.my_pdvs', err); res.status(500).json({ error: 'Erro ao carregar as lojas' }); }
 });
+
+// Promotor: adia a rota inteira, com motivo
+router.post('/promotor/routes/:id/postpone', promotorAuth, postponeRoute);
 
 // Promotor: My agenda
 router.get('/promotor/agenda', promotorAuth, async (req, res) => {

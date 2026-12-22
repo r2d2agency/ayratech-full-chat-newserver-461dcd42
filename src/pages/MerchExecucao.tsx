@@ -47,7 +47,7 @@ function getDateRange(preset: string): { from: string; to: string } {
 
 const STATUS_LABELS: Record<string, string> = {
   scheduled: 'Agendada', confirmed: 'Confirmada', in_progress: 'Em Andamento',
-  completed: 'Concluída', auto_closed: 'Finalizada pelo sistema', not_done: 'Não Realizada', cancelled: 'Cancelada',
+  completed: 'Concluída', postponed: 'Adiada', auto_closed: 'Finalizada pelo sistema', not_done: 'Não Realizada', cancelled: 'Cancelada',
 };
 
 const STATUS_COLORS: Record<string, string> = {
@@ -55,7 +55,7 @@ const STATUS_COLORS: Record<string, string> = {
   confirmed: 'bg-cyan-500/20 text-cyan-700',
   in_progress: 'bg-orange-500/20 text-orange-700',
   completed: 'bg-green-500/20 text-green-700',
-  auto_closed: 'bg-amber-400/30 text-amber-800 dark:text-amber-300', not_done: 'bg-red-500/20 text-red-700',
+  postponed: 'bg-amber-400/30 text-amber-800 dark:text-amber-300', auto_closed: 'bg-amber-400/30 text-amber-800 dark:text-amber-300', not_done: 'bg-red-500/20 text-red-700',
   cancelled: 'bg-muted text-muted-foreground',
 };
 

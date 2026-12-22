@@ -34,6 +34,7 @@ import { recordLocalAction } from "@/lib/offline-actions";
 import { applyActionsToRoute, saoPauloDate, type LocalAction } from "@/lib/offline-overlay";
 import { preloadPromotorRoutes } from "@/lib/offline-preload";
 import { MyPdvs, useMyPdvs } from "@/components/promotor/MyPdvs";
+import { PostponeRouteDialog } from "@/components/promotor/PostponeRouteDialog";
 import { buildChosenRoute, type ChosenRoute, type PdvRow } from "@/lib/my-pdvs";
 import { newUuid } from "@/lib/new-uuid";
 import { waitForUploadedPhoto } from "@/lib/uploaded-photo";
@@ -52,13 +53,13 @@ const STATUS_COLORS: Record<string, string> = {
   completed: 'bg-green-500/20 text-green-700',
   auto_closed: 'bg-amber-400/30 text-amber-800 dark:text-amber-300', not_done: 'bg-red-500/20 text-red-700',
   cancelled: 'bg-muted text-muted-foreground',
-  awaiting_checkout: 'bg-yellow-500/20 text-yellow-700',
+  awaiting_checkout: 'bg-yellow-500/20 text-yellow-700', postponed: 'bg-amber-400/30 text-amber-800 dark:text-amber-300',
 };
 
 const STATUS_LABELS: Record<string, string> = {
   scheduled: 'Agendada', confirmed: 'Confirmada', in_progress: 'Em Andamento',
   completed: 'Concluída', auto_closed: 'Finalizada pelo sistema', not_done: 'Não Realizada', cancelled: 'Cancelada',
-  awaiting_checkout: 'Aguardando Checkout',
+  awaiting_checkout: 'Aguardando Checkout', postponed: 'Adiada',
 };
 
 function PendingJustificationsGate() {
@@ -192,6 +193,7 @@ export default function PromotorHome() {
   const pdvCheckinRunningRef = useRef(false);
   // Loja escolhida em "Meus PDVs" que ainda não virou rota (só vira no check-in).
   const chosenRef = useRef<ChosenRoute | null>(null);
+  const [postponing, setPostponing] = useState<any | null>(null);
   const [openingPdv, setOpeningPdv] = useState<string | null>(null);
   const { data: myPdvs } = useMyPdvs();
   const queryClient = useQueryClient();
@@ -1556,6 +1558,10 @@ export default function PromotorHome() {
                       }`}
                       onClick={async () => {
                         if (r.status === 'cancelled' || r.status === 'not_done') return;
+                        if (r.status === 'postponed') {
+                          toast({ title: 'Rota adiada', description: 'Para atender agora, escolha a loja em "Meus PDVs".' });
+                          return;
+                        }
                         
                         const hasCheckin = routeHasCheckin(r, pdvVisits, todayRoutes);
                         if (!hasCheckin) {
@@ -1605,6 +1611,10 @@ export default function PromotorHome() {
                             <span>{r.product_count || 0} itens</span>
                           </div>
                         </div>
+                        {myPdvs?.enabled && !r.executed_by_other && ['scheduled', 'confirmed', 'changed'].includes(r.status) && (
+                          <Button size="sm" variant="outline" className="h-8 mr-1" aria-label={`Adiar ${r.pdv_name}`}
+                            onClick={(e) => { e.stopPropagation(); setPostponing(r); }}>Adiar</Button>
+                        )}
                         <ChevronRight className="h-4 w-4 text-muted-foreground flex-shrink-0" />
                       </div>
                     </CardContent>
@@ -1997,6 +2007,7 @@ export default function PromotorHome() {
       </Dialog>
 
       {/* PDV Check-in Dialog */}
+      <PostponeRouteDialog route={postponing} onClose={() => setPostponing(null)} />
       <Dialog open={showPdvCheckin} onOpenChange={(open) => { if (!open) { setShowPdvCheckin(false); setActionPdv(null); setPdvCheckinGeoError(null); } }}>
         <DialogContent className="max-w-sm">
           <DialogHeader>

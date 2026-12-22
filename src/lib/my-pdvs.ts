@@ -1,3 +1,5 @@
+import type { PostponedInfo } from './week-panel.ts';
+
 // "Meus PDVs": o promotor escolhe a loja do dia. A rota nasce no check-in; até o
 // servidor receber, o aparelho trabalha com uma cópia montada aqui, com os
 // mesmos ids que o servidor vai gravar. Funções puras.
@@ -7,6 +9,7 @@ export interface MyPdv {
   latitude: any; longitude: any; radius_meters: any; geofence_polygon: any;
   visits_per_week: number; done_this_week: number; done_today: boolean; product_ids: string[];
   teammate: { name: string; status: string } | null;
+  postponed?: PostponedInfo | null;
 }
 
 export interface MyPdvs {
@@ -24,13 +27,13 @@ export function weekStartOf(date: string): string {
   return d.toISOString().slice(0, 10);
 }
 
-export type PdvState = 'open' | 'done_today' | 'missing' | 'met' | 'free';
-export interface PdvRow { pdv: MyPdv; done: number; goal: number; state: PdvState; route: any | null; teammate: MyPdv['teammate'] }
+export type PdvState = 'open' | 'postponed' | 'done_today' | 'missing' | 'met' | 'free';
+export interface PdvRow { pdv: MyPdv; done: number; goal: number; state: PdvState; route: any | null; teammate: MyPdv['teammate']; postponed: { date: string; reason: string; by: string | null } | null }
 
 const OPEN = ['scheduled', 'confirmed', 'in_progress'];
 
 /**
- * Lojas na ordem de trabalho: a aberta, as que faltam na semana (mais atrasadas
+ * Lojas na ordem de trabalho: a aberta, as adiadas, as que faltam na semana (mais atrasadas
  * primeiro), as sem meta, as que já cumpriram e as atendidas hoje.
  */
 export function pdvRows(data: MyPdvs, todayRoutes: any[], today: string): PdvRow[] {
@@ -47,10 +50,14 @@ export function pdvRows(data: MyPdvs, todayRoutes: any[], today: string): PdvRow
     const before = sameWeek ? pdv.done_this_week - (doneToday ? 1 : 0) : 0;
     const done = before + (finished || doneToday ? 1 : 0);
     const goal = pdv.visits_per_week || 0;
-    const state: PdvState = open ? 'open' : finished ? 'done_today' : !goal ? 'free' : done < goal ? 'missing' : 'met';
-    return { pdv, done, goal, state, route: open || finished, teammate: sameDay ? pdv.teammate : null };
+    // Adiada agora neste aparelho, ou antes por alguém e ainda não retomada.
+    const local = mine.find((r) => r.status === 'postponed');
+    const postponed = open || finished ? null
+      : local ? { date: today, reason: local.postponed_reason || 'Sem motivo', by: null } : pdv.postponed || null;
+    const state: PdvState = open ? 'open' : finished ? 'done_today' : postponed ? 'postponed' : !goal ? 'free' : done < goal ? 'missing' : 'met';
+    return { pdv, done, goal, state, route: open || finished, postponed, teammate: sameDay ? pdv.teammate : null };
   });
-  const order: Record<PdvState, number> = { open: 0, missing: 1, free: 2, met: 3, done_today: 4 };
+  const order: Record<PdvState, number> = { open: 0, postponed: 1, missing: 2, free: 3, met: 4, done_today: 5 };
   return rows.sort((a, b) => order[a.state] - order[b.state]
     || (b.goal - b.done) - (a.goal - a.done) || a.pdv.name.localeCompare(b.pdv.name, 'pt-BR'));
 }

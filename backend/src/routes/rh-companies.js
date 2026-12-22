@@ -82,9 +82,11 @@ router.post('/', async (req, res) => {
 
 // Define a empresa de um ou mais colaboradores.
 // whole_history: corrige um cadastro errado, valendo também para o passado.
+// only_missing: não mexe em quem já tem empresa (importação e cadastro novo).
 router.post('/assign', async (req, res) => {
-  const { company_id, employee_ids, start_date, whole_history } = req.body || {};
-  const ids = [...new Set(Array.isArray(employee_ids) ? employee_ids : [])];
+  const { company_id, employee_ids, start_date, only_missing } = req.body || {};
+  const whole_history = req.body?.whole_history || only_missing;
+  let ids = [...new Set(Array.isArray(employee_ids) ? employee_ids : [])];
   if (!company_id || !ids.length) return res.status(400).json({ error: 'Escolha a empresa e os colaboradores' });
   if (!whole_history && !(isDate(start_date) && start_date > BEGINNING)) return res.status(400).json({ error: 'Informe a data de início na empresa' });
   // Data futura mudaria a empresa sozinha dias depois, sem ninguém ver.
@@ -95,6 +97,16 @@ router.post('/assign', async (req, res) => {
     if (!company.rows.length) return res.status(404).json({ error: 'Empresa não encontrada' });
     const own = await query(`SELECT id FROM employees WHERE organization_id = $1 AND id = ANY($2::uuid[])`, [req.orgId, ids]);
     if (own.rows.length !== ids.length) return res.status(404).json({ error: 'Colaborador não encontrado' });
+
+    let kept = 0;
+    if (only_missing) {
+      const linked = await query(
+        `SELECT DISTINCT employee_id FROM employee_company_links WHERE employee_id = ANY($1::uuid[]) AND company_id <> $2::uuid`, [ids, company_id]);
+      const other = new Set(linked.rows.map((r) => r.employee_id));
+      ids = ids.filter((id) => !other.has(id));
+      kept = other.size;
+      if (!ids.length) return res.json({ ok: true, count: 0, kept });
+    }
 
     client = await pool.connect();
     await client.query('BEGIN');
@@ -111,7 +123,7 @@ router.post('/assign', async (req, res) => {
          FROM unnest($2::uuid[]) AS e`,
       [req.orgId, ids, company_id, since, req.userId, BEGINNING]);
     await client.query('COMMIT');
-    res.json({ ok: true, count: ids.length });
+    res.json({ ok: true, count: ids.length, kept });
   } catch (err) {
     await client?.query('ROLLBACK').catch(() => {});
     logError('rh.companies.assign', err);

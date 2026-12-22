@@ -35,14 +35,14 @@ const STATUS_COLORS: Record<string, string> = {
   changed: 'bg-yellow-500/20 text-yellow-700 dark:text-yellow-300',
   in_progress: 'bg-orange-500/20 text-orange-700 dark:text-orange-300',
   completed: 'bg-green-500/20 text-green-700 dark:text-green-300',
-  auto_closed: 'bg-amber-400/30 text-amber-800 dark:text-amber-300', not_done: 'bg-red-500/20 text-red-700 dark:text-red-300',
+  postponed: 'bg-amber-400/30 text-amber-800 dark:text-amber-300', auto_closed: 'bg-amber-400/30 text-amber-800 dark:text-amber-300', not_done: 'bg-red-500/20 text-red-700 dark:text-red-300',
   pending_justification: 'bg-purple-500/20 text-purple-700 dark:text-purple-300',
   cancelled: 'bg-muted text-muted-foreground',
 };
 
 const STATUS_LABELS: Record<string, string> = {
   scheduled: 'Agendada', confirmed: 'Confirmada', changed: 'Alterada',
-  in_progress: 'Em Andamento', completed: 'Concluída', auto_closed: 'Finalizada pelo sistema', not_done: 'Não Realizada',
+  in_progress: 'Em Andamento', completed: 'Concluída', postponed: 'Adiada', auto_closed: 'Finalizada pelo sistema', not_done: 'Não Realizada',
   pending_justification: 'Pendente Justificativa', cancelled: 'Cancelada',
 };
 

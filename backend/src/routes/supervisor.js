@@ -6,6 +6,7 @@ import { logError } from '../logger.js';
 import { ensureExtraManagersColumn, managedBy } from '../lib/employee-managers.js';
 import { setRequestContext } from '../request-context.js';
 import { routeExecutorReady } from '../lib/route-executor.js';
+import { reactivateIfRescheduled, weekPanel } from '../lib/route-postpone.js';
 
 const router = express.Router();
 // Supervisores adicionais do colaborador (employees.extra_manager_ids)
@@ -119,6 +120,12 @@ router.get('/me', authenticateSupervisor, async (req, res) => {
   }
 });
 
+// Semana das lojas da equipe: feito, faltando e adiado
+router.get('/week', authenticateSupervisor, async (req, res) => {
+  try { res.json(await weekPanel(req.organizationId, { start: req.query.start, supervisorId: req.employeeId })); }
+  catch (err) { logError('supervisor.week', err); res.status(500).json({ error: 'Erro ao carregar a semana' }); }
+});
+
 // List routes of subordinates
 router.get('/routes', authenticateSupervisor, async (req, res) => {
   try {
@@ -209,6 +216,7 @@ router.put('/routes/:id', authenticateSupervisor, async (req, res) => {
       }
     }
     if (!sets.length) return res.status(400).json({ error: 'Nada para atualizar' });
+    await reactivateIfRescheduled(old, req.body.visit_date);
     sets.push('updated_at = NOW()');
     params.push(req.params.id);
     await query(`UPDATE merch_routes SET ${sets.join(', ')} WHERE id=$${idx}`, params);

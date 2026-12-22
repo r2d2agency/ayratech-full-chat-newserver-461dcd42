@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import type { WeekPanel } from '@/lib/week-panel';
 
 const supervisorApi = async <T>(endpoint: string, options: any = {}): Promise<T> => {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -18,6 +19,15 @@ const supervisorApi = async <T>(endpoint: string, options: any = {}): Promise<T>
 };
 
 export { supervisorApi };
+
+/** Semana das lojas da equipe (só empresas com escolha de loja ligada). */
+export function useSupervisorWeek(start = '') {
+  return useQuery({
+    queryKey: ['supervisor-week', start],
+    queryFn: () => supervisorApi<WeekPanel>(`/api/supervisor/week${start ? `?start=${start}` : ''}`),
+    placeholderData: (old) => old,
+  });
+}
 
 export function useSupervisorMe() {
   return useQuery({

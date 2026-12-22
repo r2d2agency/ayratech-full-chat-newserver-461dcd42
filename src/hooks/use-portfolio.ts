@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import type { WeekPanel } from "@/lib/week-panel";
 
 export type SingleBrandConfig = { enabled: boolean; brand_id: string | null };
 export type PortfolioPdv = {
@@ -19,6 +20,14 @@ export function useSingleBrandConfig(enabled = true) {
 
 export function usePortfolio(enabled: boolean) {
   return useQuery({ queryKey: ["pdv-portfolio"], enabled, queryFn: () => api<{ week_start: string; pdvs: PortfolioPdv[] }>(BASE) });
+}
+
+/** Semana das lojas, de toda a empresa. */
+export function usePortfolioWeek(enabled: boolean, start: string) {
+  return useQuery({
+    queryKey: ["pdv-portfolio", "week", start], enabled, placeholderData: (old) => old,
+    queryFn: () => api<WeekPanel>(`${BASE}/week${start ? `?start=${start}` : ""}`),
+  });
 }
 
 function usePortfolioMutation<T>(path: string, method: "PUT" | "POST") {

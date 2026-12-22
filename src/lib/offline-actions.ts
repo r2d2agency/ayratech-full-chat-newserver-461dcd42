@@ -38,9 +38,9 @@ export async function recordLocalAction(qc: QueryClient, action: LocalAction) {
 
 /** A chamada saiu da fila (aceita ou recusada): o servidor volta a ser a verdade. */
 export async function clearActionForCall(call: { url: string; body?: any }) {
-  const route = call.url.match(/\/promotor\/routes\/([^/]+)\/(checkin|checkout)$/);
+  const route = call.url.match(/\/promotor\/routes\/([^/]+)\/(checkin|checkout|postpone)$/);
   if (route) {
-    const type = route[2] === 'checkin' ? 'checkin' : 'route_completed';
+    const type = route[2] === 'checkin' ? 'checkin' : route[2] === 'postpone' ? 'postponed' : 'route_completed';
     await db.offline_action_states
       .filter((a) => a.routeId === route[1] && (a.type === type || (type === 'checkin' && a.type === 'punch')))
       .delete();

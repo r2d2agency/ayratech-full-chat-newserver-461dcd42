@@ -1,4 +1,6 @@
 import { newUuid } from "@/lib/new-uuid";
+import { useMyPdvs } from "@/components/promotor/MyPdvs";
+import { PostponeRouteDialog } from "@/components/promotor/PostponeRouteDialog";
 import { useState, useMemo, useCallback, useEffect } from "react";
 import { useOfflineSync } from "@/hooks/use-offline-sync";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
@@ -924,6 +926,8 @@ export default function PromotorRota() {
 
   const [routeCompletionResult, setRouteCompletionResult] = useState<any>(null);
   const [currentTime, setCurrentTime] = useState(new Date());
+  const { data: myPdvs } = useMyPdvs();
+  const [postponing, setPostponing] = useState(false);
   const [showExtraPointDialog, setShowExtraPointDialog] = useState<{ catId: string; categoryName: string } | null>(null);
   const [selectedExtraProducts, setSelectedExtraProducts] = useState<string[]>([]);
   const [showExtraPointCategoryPicker, setShowExtraPointCategoryPicker] = useState(false);
@@ -2062,6 +2066,9 @@ export default function PromotorRota() {
 
   const isActive = route.status === 'in_progress' || route.status === 'completed' || !!route.checkin_at || !needsCheckin;
   const isCompleted = route.status === 'completed';
+  // Adiar a rota inteira: só antes de ter produto feito.
+  const canPostpone = !!myPdvs?.enabled && ['scheduled', 'confirmed', 'changed', 'in_progress'].includes(route.status)
+    && !(route.executions || []).some((e: any) => e.status === 'completed' || offlineCompletedExecs[e.id]);
   // Foto de check-in: padrão do checklist é obrigatória. Só liberamos sem foto quando o flag vier explicitamente false.
   const requireCheckinPhoto = (route as any)?.require_checkin_photo !== false;
 
@@ -2699,7 +2706,7 @@ export default function PromotorRota() {
                 {!isMultiBrand && route.checklist_name && <p className="text-xs text-muted-foreground mt-1">Checklist: {route.checklist_name}</p>}
               </div>
               <Badge className={route.status === 'in_progress' ? 'bg-orange-500/20 text-orange-700' : route.status === 'completed' ? 'bg-green-500/20 text-green-700' : 'bg-blue-500/20 text-blue-700'}>
-                {route.status === 'in_progress' ? 'Em Andamento' : route.status === 'completed' ? 'Concluída' : 'Agendada'}
+                {route.status === 'in_progress' ? 'Em Andamento' : route.status === 'completed' ? 'Concluída' : route.status === 'postponed' ? 'Adiada' : 'Agendada'}
               </Badge>
               {isCheckinOnlyMode && (
                 <Badge className="bg-emerald-500/15 text-emerald-700 border-0">
@@ -2710,6 +2717,8 @@ export default function PromotorRota() {
             <div className="flex items-center gap-3 text-xs text-muted-foreground">
               <span className="flex items-center gap-1"><MapPin className="h-3 w-3" />{route.pdv_address || route.pdv_city}</span>
               <span className="flex items-center gap-1"><Clock className="h-3 w-3" />{route.scheduled_time?.slice(0, 5)}</span>
+              {canPostpone && <Button size="sm" variant="outline" className="h-8 ml-auto" onClick={() => setPostponing(true)}>Adiar rota</Button>}
+              <PostponeRouteDialog route={postponing ? route : null} onClose={() => setPostponing(false)} onDone={() => navigate('/promotor/home', { replace: true })} />
             </div>
             {isActive && (
               <div className="mt-3">

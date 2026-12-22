@@ -12,6 +12,8 @@ import { cn } from "@/lib/utils";
 import { EMPLOYEE_FIELDS, autoMapColumns, normalizeEmployeeRow } from "@/lib/employee-import";
 import { groupValues, resolveChoice, suggestLinks, type LinkChoice, type LinkGroup, type LinkOption, type LinkSuggestion } from "@/lib/import-links";
 import { EmployeeImportLinks, linkOptionLabel } from "@/components/rh/EmployeeImportLinks";
+import { CompanySelect } from "@/components/rh/EmployeeCompanyField";
+import { companyName, useAssignCompany, useCompanies } from "@/hooks/use-companies";
 import * as XLSX from "xlsx";
 
 interface ImportRow {
@@ -45,7 +47,7 @@ interface Props {
   onCreateDepartment: (name: string) => Promise<LinkOption>;
   onCreatePosition: (name: string) => Promise<LinkOption>;
   /** Grava um colaborador; a rejeição traz o motivo da recusa. */
-  onImport: (row: Record<string, any>) => Promise<{ import_updated?: boolean; schedule_kept?: boolean }>;
+  onImport: (row: Record<string, any>) => Promise<{ id?: string; import_updated?: boolean; schedule_kept?: boolean }>;
   /** Chamado uma vez no fim, para atualizar a lista. */
   onImported: () => void;
 }
@@ -61,6 +63,11 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
   const [result, setResult] = useState<{ ok: number; updated: number; scheduleKept: number; failures: ImportFailure[] }>({ ok: 0, updated: 0, scheduleKept: 0, failures: [] });
   const [links, setLinks] = useState<Record<LinkField, LinkColumn>>(NO_LINKS);
   const [defaultSchedule, setDefaultSchedule] = useState<LinkChoice>("skip");
+  const { data: companies = [] } = useCompanies();
+  const assignCompany = useAssignCompany();
+  const [companyId, setCompanyId] = useState("");
+  const [companyResult, setCompanyResult] = useState<{ kept: number; error?: string } | null>(null);
+  const company = companies.find(c => c.id === companyId);
 
   const linkOptions: Record<LinkField, LinkOption[]> = {
     department: departments, position: positions, schedule: schedules.filter(s => s.active !== false),
@@ -90,6 +97,8 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
     setImportError(null);
     setLinks(NO_LINKS);
     setDefaultSchedule("skip");
+    setCompanyId("");
+    setCompanyResult(null);
   };
 
   const handleClose = (v: boolean) => {
@@ -230,6 +239,7 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
     let updated = 0;
     let scheduleKept = 0;
     const failures: ImportFailure[] = [];
+    const savedIds = new Set<string>();
     for (let i = 0; i < selected.length; i++) {
       const row = selected[i];
       try {
@@ -240,12 +250,22 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
           position: linked(row, "position")?.name,
           schedule_id: linked(row, "schedule")?.id,
         });
+        if (saved?.id) savedIds.add(saved.id);
         if (saved?.import_updated) updated++;
         if (saved?.schedule_kept) scheduleKept++;
       } catch (error: any) {
         failures.push({ id: row.id, name: row.mapped.full_name, reason: error?.message || "Erro desconhecido" });
       }
       setImportProgress(Math.round(((i + 1) / selected.length) * 100));
+    }
+    setCompanyResult(null);
+    if (companyId && savedIds.size) {
+      try {
+        const { kept } = await assignCompany.mutateAsync({ company_id: companyId, employee_ids: [...savedIds], only_missing: true });
+        setCompanyResult({ kept });
+      } catch (error: any) {
+        setCompanyResult({ kept: 0, error: error?.message || "erro desconhecido" });
+      }
     }
     onImported();
     // Só as que falharam continuam marcadas, para tentar de novo sem repetir as outras
@@ -344,9 +364,18 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
         {mode === "import-links" && (
           <div className="flex min-h-0 flex-1 flex-col space-y-4">
             <p className="text-sm text-muted-foreground">
-              À esquerda, o que está na planilha (e em quantas pessoas). À direita, o cadastro que será usado.
+              Na empresa, escolha o CNPJ de quem será importado. Abaixo, à esquerda, o que está na planilha (e em quantas pessoas). À direita, o cadastro que será usado.
             </p>
             <div className="min-h-0 flex-1 space-y-6 overflow-y-auto pr-2">
+              {companies.length > 0 && (
+                <section className="space-y-2">
+                  <div>
+                    <h3 className="text-sm font-semibold">Empresa (CNPJ)</h3>
+                    <p className="text-xs text-muted-foreground">Vale para todos desta planilha. Quem já está em outra empresa continua nela.</p>
+                  </div>
+                  <CompanySelect value={companyId} onChange={setCompanyId} />
+                </section>
+              )}
               <EmployeeImportLinks title="Departamentos" hint="Só é criado o que não existe no cadastro."
                 {...links.department} options={linkOptions.department} canCreate onChange={setChoice("department")} />
               <EmployeeImportLinks title="Cargos" hint="Só é criado o que não existe no cadastro."
@@ -385,7 +414,7 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
             )}
             <div className="flex items-center justify-between">
               <p className="text-sm text-muted-foreground">
-                <strong>{selectedCount}</strong> de {importRows.length} prontos para importar
+                <strong>{selectedCount}</strong> de {importRows.length} prontos para importar{companies.length > 0 && <> • Empresa: <strong>{company ? companyName(company) : "não definida"}</strong></>}
               </p>
               <div className="flex gap-2">
                 <Button variant="outline" size="sm" onClick={() => setImportRows(r => r.map(row => ({ ...row, selected: row.errors.length === 0 })))}>Selecionar válidos</Button>
@@ -469,6 +498,13 @@ export function EmployeeImportExportDialog({ open, onOpenChange, employees, depa
                 {result.updated > 0 && <p>Já estavam no cadastro e foram atualizados, sem duplicar: {result.updated}.</p>}
                 {result.scheduleKept > 0 && <p>Já tinham outra jornada e continuaram com ela: {result.scheduleKept}.</p>}
               </div>
+            )}
+            {companyResult?.error ? (
+              <p className="text-sm text-destructive">Os colaboradores foram salvos, mas a empresa não foi definida: {companyResult.error}. Marque-os em Colaboradores e toque em "Definir empresa".</p>
+            ) : companyResult && company && (
+              <p className="text-sm text-muted-foreground">
+                Empresa definida: {companyName(company)}.{companyResult.kept > 0 && ` Já estavam em outra empresa e continuaram nela: ${companyResult.kept}.`}
+              </p>
             )}
             {result.failures.length > 0 && (
               <div className="min-h-0 flex-1 overflow-y-auto rounded-md border">

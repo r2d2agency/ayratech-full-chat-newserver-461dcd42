@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useMemo, useEffect } from "react";
-import { useNavigate, Link } from "react-router-dom";
+import { useNavigate, useSearchParams, Link } from "react-router-dom";
 import { MainLayout } from "@/components/layout/MainLayout";
 import { useEmployees, useCreateEmployee, useUpdateEmployee, useDeleteEmployee, useRhDepartments, useBranches, useCreateBranch, useDeleteBranch, useCreateRhDepartment, useDeleteRhDepartment, useRhPositions, useCreateRhPosition, useDeleteRhPosition, useWorkerProfiles, useCreateWorkerProfile, useDeleteWorkerProfile, useRhDocuments, useCreateRhDocument, useDeleteRhDocument, useSyncEmployeeSchedule } from "@/hooks/use-rh";
 import { useSchedules, useEmployeeSchedule, useAssignSchedule } from "@/hooks/use-rh-schedules";
@@ -16,7 +16,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Checkbox } from "@/components/ui/checkbox";
 import { AssignCompanyDialog } from "@/components/rh/AssignCompanyDialog";
 import { CompanyFilter } from "@/components/rh/CompanyFilter";
-import { useCompanyFilter } from "@/hooks/use-companies";
+import { CompanySummary } from "@/components/rh/CompanySummary";
+import { EmployeeCompanyField } from "@/components/rh/EmployeeCompanyField";
+import { ALL_COMPANIES, NO_COMPANY, useAssignCompany, useCompanyFilter } from "@/hooks/use-companies";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useToast } from "@/hooks/use-toast";
 import { Switch } from "@/components/ui/switch";
@@ -264,7 +266,8 @@ function calcAge(birthDate: string): string {
 export default function RHColaboradores() {
   const navigate = useNavigate();
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [searchParams] = useSearchParams();
+  const [statusFilter, setStatusFilter] = useState(searchParams.get("status") || "all");
   const [profileFilter, setProfileFilter] = useState("all");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [onboardingTarget, setOnboardingTarget] = useState<{ id: string | null; name: string | null } | null>(null);
@@ -277,8 +280,11 @@ export default function RHColaboradores() {
   const [importExportOpen, setImportExportOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const { toast } = useToast();
-  const companyFilter = useCompanyFilter();
-  const [assignCompanyOpen, setAssignCompanyOpen] = useState(false);
+  const companyFilter = useCompanyFilter(searchParams.get("empresa") || ALL_COMPANIES);
+  // Quem vai receber a empresa: os marcados na lista ou todos os sem empresa.
+  const [assignCompanyIds, setAssignCompanyIds] = useState<string[]>([]);
+  const [newCompanyId, setNewCompanyId] = useState("");
+  const assignCompany = useAssignCompany();
 
   const { data: rawEmployees = [], isLoading } = useEmployees({
     search: search || undefined,
@@ -381,6 +387,7 @@ export default function RHColaboradores() {
 
   const openNew = () => {
     setForm({ ...EMPTY_FORM });
+    setNewCompanyId(companyFilter.active && companyFilter.value !== NO_COMPANY ? companyFilter.value : "");
     setEditId(null);
     setShowAdvancedTabs(false);
     setCpfError("");
@@ -411,8 +418,13 @@ export default function RHColaboradores() {
         await updateMut.mutateAsync({ id: editId, ...form });
         toast({ title: "Colaborador atualizado!" });
       } else {
-        await createMut.mutateAsync(buildCreateEmployeePayload(form));
+        const created = await createMut.mutateAsync(buildCreateEmployeePayload(form));
         toast({ title: "Colaborador cadastrado!" });
+        if (newCompanyId) {
+          // O cadastro já foi salvo: a falha aqui não pode parecer que ele se perdeu.
+          await assignCompany.mutateAsync({ company_id: newCompanyId, employee_ids: [created.id], only_missing: true })
+            .catch((error: any) => toast({ title: "Colaborador salvo, mas sem a empresa", description: extractApiErrorMessage(error), variant: "destructive" }));
+        }
       }
       setDialogOpen(false);
     } catch (error: any) {
@@ -476,7 +488,7 @@ export default function RHColaboradores() {
           </div>
           <div className="flex gap-2">
             {selectedIds.length > 0 && (
-              <Button variant="outline" onClick={() => setAssignCompanyOpen(true)}>Definir empresa ({selectedIds.length})</Button>
+              <Button variant="outline" onClick={() => setAssignCompanyIds(selectedIds)}>Definir empresa ({selectedIds.length})</Button>
             )}
             {selectedIds.length > 0 && (
               <Button variant="destructive" onClick={handleBulkDelete} className="gap-2">
@@ -506,6 +518,9 @@ export default function RHColaboradores() {
             </Card>
           ))}
         </div>
+
+        <CompanySummary selected={companyFilter.value} onAssignMissing={setAssignCompanyIds}
+          onOpen={(id, status) => { companyFilter.setValue(id); setStatusFilter(status); setSelectedIds([]); }} />
 
         {/* Filters */}
         <div className="flex flex-col sm:flex-row gap-2">
@@ -554,6 +569,7 @@ export default function RHColaboradores() {
                     />
                   </TableHead>
                   <TableHead>Nome</TableHead>
+                  {companyFilter.companies.length > 0 && <TableHead>Empresa</TableHead>}
                   <TableHead className="hidden md:table-cell">CPF</TableHead>
                   <TableHead className="hidden md:table-cell">Cargo</TableHead>
                   <TableHead className="hidden lg:table-cell">Vínculo</TableHead>
@@ -564,9 +580,9 @@ export default function RHColaboradores() {
               </TableHeader>
               <TableBody>
                 {isLoading ? (
-                  <TableRow><TableCell colSpan={8} className="text-center py-8 text-muted-foreground">Carregando...</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={9} className="text-center py-8 text-muted-foreground">Carregando...</TableCell></TableRow>
                 ) : employees.length === 0 ? (
-                  <TableRow><TableCell colSpan={8} className="text-center py-8 text-muted-foreground">Nenhum colaborador encontrado</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={9} className="text-center py-8 text-muted-foreground">Nenhum colaborador encontrado</TableCell></TableRow>
                 ) : employees.map((emp: any) => (
                   <TableRow key={emp.id} className="cursor-pointer hover:bg-muted/50" onClick={() => openEdit(emp)}>
                     <TableCell onClick={(e) => e.stopPropagation()}>
@@ -580,10 +596,11 @@ export default function RHColaboradores() {
                         <UserCircle className="h-8 w-8 text-muted-foreground" />
                         <div>
                           <p className="font-medium">{emp.full_name}</p>
-                          <p className="text-xs text-muted-foreground">{[emp.email, companyFilter.nameOf(emp.id)].filter(Boolean).join(" • ")}</p>
+                          <p className="text-xs text-muted-foreground">{emp.email}</p>
                         </div>
                       </div>
                     </TableCell>
+                    {companyFilter.companies.length > 0 && <TableCell className="text-sm">{companyFilter.nameOf(emp.id) || "—"}</TableCell>}
                     <TableCell className="hidden md:table-cell text-sm">{maskCPF(emp.cpf)}</TableCell>
                     <TableCell className="hidden md:table-cell text-sm">{emp.position || "—"}</TableCell>
                     <TableCell className="hidden lg:table-cell"><Badge variant="outline" className="text-xs">{EMPLOYMENT_LABELS[emp.employment_type] || emp.employment_type}</Badge></TableCell>
@@ -608,10 +625,10 @@ export default function RHColaboradores() {
       </div>
 
       <AssignCompanyDialog
-        employeeIds={selectedIds}
-        open={assignCompanyOpen}
-        onClose={() => setAssignCompanyOpen(false)}
-        onDone={() => { setAssignCompanyOpen(false); setSelectedIds([]); }}
+        employeeIds={assignCompanyIds}
+        open={assignCompanyIds.length > 0}
+        onClose={() => setAssignCompanyIds([])}
+        onDone={() => { setAssignCompanyIds([]); setSelectedIds([]); }}
       />
 
       {/* Employee Dialog */}
@@ -635,6 +652,7 @@ export default function RHColaboradores() {
               </p>
             </div>
           )}
+          <EmployeeCompanyField employeeId={editId} value={newCompanyId} onChange={setNewCompanyId} />
           <Tabs defaultValue="pessoal">
             <div className="flex items-center gap-2">
               <TabsList className={`grid w-full ${editId || showAdvancedTabs ? "grid-cols-5" : "grid-cols-2"}`}>

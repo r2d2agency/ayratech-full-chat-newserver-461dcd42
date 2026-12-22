@@ -70,6 +70,7 @@ import RHColaboradores from "./pages/RHColaboradores";
 import RHPonto from "./pages/RHPonto";
 import RHHolerite from "./pages/RHHolerite";
 import RHDashboard from "./pages/RHDashboard";
+import RHEmpresas from "./pages/RHEmpresas";
 import RHDocumentos from "./pages/RHDocumentos";
 import RHPontoMonitor from "./pages/RHPontoMonitor";
 import RHPDVs from "./pages/RHPDVs";
@@ -124,6 +125,7 @@ import SupervisorLogin from "./pages/supervisor/SupervisorLogin";
 import SupervisorHome from "./pages/supervisor/SupervisorHome";
 import SupervisorAgenda from "./pages/supervisor/SupervisorAgenda";
 import SupervisorRotas from "./pages/supervisor/SupervisorRotas";
+import SupervisorSemana from "./pages/supervisor/SupervisorSemana";
 import SupervisorMapa from "./pages/supervisor/SupervisorMapa";
 import SupervisorEquipe from "./pages/supervisor/SupervisorEquipe";
 import SupervisorPonto from "./pages/supervisor/SupervisorPonto";
@@ -314,6 +316,7 @@ const App = () => (
             <Route path="/assinaturas" element={<ProtectedRoute><Assinaturas /></ProtectedRoute>} />
             <Route path="/modelo-contrato" element={<ProtectedRoute><ModeloContrato /></ProtectedRoute>} />
             <Route path="/rh/colaboradores" element={<ProtectedRoute><RHColaboradores /></ProtectedRoute>} />
+            <Route path="/rh/empresas" element={<ProtectedRoute><RHEmpresas /></ProtectedRoute>} />
             <Route path="/rh/dashboard" element={<ProtectedRoute><RHDashboard /></ProtectedRoute>} />
             <Route path="/rh/ponto" element={<ProtectedRoute><RHPonto /></ProtectedRoute>} />
             <Route path="/rh/holerite" element={<ProtectedRoute><RHHolerite /></ProtectedRoute>} />
@@ -421,6 +424,7 @@ const App = () => (
             {/* Supervisor App */}
             <Route path="/supervisor/login" element={<SupervisorLogin />} />
             <Route path="/supervisor/home" element={<SupervisorHome />} />
+            <Route path="/supervisor/semana" element={<SupervisorSemana />} />
             <Route path="/supervisor/agenda" element={<SupervisorAgenda />} />
             <Route path="/supervisor/rotas" element={<SupervisorRotas />} />
             <Route path="/supervisor/mapa" element={<SupervisorMapa />} />

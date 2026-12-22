@@ -19,13 +19,13 @@ const STATUS_COLORS: Record<string, string> = {
   confirmed: 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300',
   in_progress: 'bg-orange-500/20 text-orange-700 dark:text-orange-300',
   completed: 'bg-green-500/20 text-green-700 dark:text-green-300',
-  auto_closed: 'bg-amber-400/30 text-amber-800 dark:text-amber-300', not_done: 'bg-red-500/20 text-red-700 dark:text-red-300',
+  postponed: 'bg-amber-400/30 text-amber-800 dark:text-amber-300', auto_closed: 'bg-amber-400/30 text-amber-800 dark:text-amber-300', not_done: 'bg-red-500/20 text-red-700 dark:text-red-300',
   cancelled: 'bg-muted text-muted-foreground',
 };
 
 const STATUS_LABELS: Record<string, string> = {
   scheduled: 'Agendada', confirmed: 'Confirmada', in_progress: 'Em Andamento',
-  completed: 'Concluída', auto_closed: 'Finalizada pelo sistema', not_done: 'Não Realizada', cancelled: 'Cancelada',
+  completed: 'Concluída', postponed: 'Adiada', auto_closed: 'Finalizada pelo sistema', not_done: 'Não Realizada', cancelled: 'Cancelada',
 };
 
 export default function MerchEquipe() {

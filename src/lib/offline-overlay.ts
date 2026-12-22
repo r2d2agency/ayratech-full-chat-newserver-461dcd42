@@ -3,7 +3,7 @@
 import { pickActiveRoute, routeSlotKey, visitSlotKey } from './route-slot.ts';
 
 export interface LocalAction {
-  type: 'checkin' | 'pdv_checkout' | 'route_completed' | 'punch';
+  type: 'checkin' | 'pdv_checkout' | 'route_completed' | 'punch' | 'postponed';
   routeId?: string | null;
   pdvId?: string | null;
   slotKey?: string | null;
@@ -21,6 +21,9 @@ export function applyActionsToRoute(route: any, actions: LocalAction[]): any {
     }
   }
   for (const a of actions) {
+    if (a.type === 'postponed' && String(a.routeId) === String(route.id) && next.status !== 'completed') {
+      next = { ...next, status: 'postponed', postponed_at: a.timestamp, postponed_reason: a.payload?.reason || null };
+    }
     if (a.type === 'route_completed' && String(a.routeId) === String(route.id)) {
       next = { ...next, status: 'completed', completed_at: next.completed_at || a.timestamp, progress_pct: 100, executed_by_other: false };
     }
@@ -41,11 +44,22 @@ export function applyActionsToHome(home: any, actions: LocalAction[]): any {
   const visits = [...(home.pdv_visits || [])];
   const find = (a: LocalAction) => visits.findIndex((v: any) =>
     String(v.pdv_id) === String(a.pdvId) && visitSlotKey(v) === String(a.slotKey || '00:00').slice(0, 5));
-  for (const a of actions) {
+  // Na ordem em que aconteceram: a loja pode ser adiada e retomada no mesmo dia.
+  for (const a of [...actions].sort((x, y) => new Date(x.timestamp).getTime() - new Date(y.timestamp).getTime())) {
+    if (a.type === 'postponed') {
+      const open = find(a);
+      const others = routes.some((r: any) => String(r.pdv_id) === String(a.pdvId) && routeSlotKey(r) === String(a.slotKey || '00:00').slice(0, 5)
+        && String(r.id) !== String(a.routeId) && ['in_progress', 'completed'].includes(r.status) && new Date(r.checkin_at) <= new Date(a.timestamp));
+      if (open >= 0 && !others) visits[open] = { ...visits[open], checkout_at: visits[open].checkout_at || a.timestamp, status: 'completed' };
+      continue;
+    }
     // Só entram visitas das rotas que estão na tela (as de hoje).
     if (a.type !== 'checkin' || !routes.some((r: any) => String(r.id) === String(a.routeId))) continue;
     const i = find(a);
-    if (i >= 0) visits[i] = { ...visits[i], checkin_at: visits[i].checkin_at || a.timestamp };
+    if (i >= 0) {
+      const back = a.payload?.localRoute && visits[i].checkout_at && new Date(visits[i].checkout_at) <= new Date(a.timestamp);
+      visits[i] = { ...visits[i], checkin_at: visits[i].checkin_at || a.timestamp, ...(back ? { checkout_at: null, status: 'active' } : {}) };
+    }
     else visits.push({ id: `local-${a.routeId}`, pdv_id: a.pdvId, slot_time: a.slotKey, slot_key: a.slotKey, checkin_at: a.timestamp, checkout_at: null, status: 'active' });
   }
   for (const a of actions) {

@@ -12,7 +12,8 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useEmployees } from "@/hooks/use-rh";
-import { useLinkPromoters, usePortfolio, useSetVisits, useSingleBrandConfig } from "@/hooks/use-portfolio";
+import { WeekBoard } from "@/components/merch/WeekBoard";
+import { useLinkPromoters, usePortfolio, usePortfolioWeek, useSetVisits, useSingleBrandConfig } from "@/hooks/use-portfolio";
 
 const VISITS = [0, 1, 2, 3, 4, 5, 6, 7];
 const visitsLabel = (n: number) => (n ? `${n}x por semana` : "Sem meta");
@@ -22,6 +23,9 @@ export default function MerchCarteira() {
   const { data: config, isLoading: loadingConfig } = useSingleBrandConfig();
   const { data, isLoading, error } = usePortfolio(!!config?.enabled);
   const { data: employees = [] } = useEmployees({ status: "ativo" });
+  const [tab, setTab] = useState<"stores" | "week">("stores");
+  const [week, setWeek] = useState("");
+  const { data: weekData, error: weekError } = usePortfolioWeek(!!config?.enabled && tab === "week", week);
   const setVisits = useSetVisits();
   const link = useLinkPromoters();
   const [search, setSearch] = useState("");
@@ -69,6 +73,11 @@ export default function MerchCarteira() {
           </Card>
         ) : (
           <>
+            <div className="flex gap-2">
+              <Button size="sm" variant={tab === "stores" ? "default" : "outline"} onClick={() => setTab("stores")}>Carteira</Button>
+              <Button size="sm" variant={tab === "week" ? "default" : "outline"} onClick={() => setTab("week")}>Semana das lojas</Button>
+            </div>
+            {tab === "week" ? <WeekBoard data={weekData} error={weekError} onWeek={setWeek} /> : <>
             <div className="flex flex-wrap gap-2">
               <div className="relative flex-1 min-w-[220px]">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
@@ -136,6 +145,7 @@ export default function MerchCarteira() {
                 </TableBody>
               </Table>
             </Card>
+            </>}
           </>
         )}
       </div>
