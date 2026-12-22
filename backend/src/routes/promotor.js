@@ -3197,18 +3197,22 @@ router.post('/supervisor/send-to-rh', authenticatePromotor, requireSupervisor, a
     if (!title) return res.status(400).json({ error: 'Título obrigatório' });
 
     const result = await query(
-      `INSERT INTO collaborator_inbound_documents (organization_id, employee_id, category, description, file_url, status)
-       VALUES ($1, $2, $3, $4, $5, 'pendente') RETURNING *`,
-      [req.organizationId, req.employeeId, category || 'geral', `${title}${message ? ': ' + message : ''}`, file_url || '']
+      // Mesma tabela dos envios do promotor: é a que o RH vê em "Recebidos do Colaborador".
+      `INSERT INTO rh_inbound_documents (organization_id, employee_id, category, title, file_url, observation, ip_address, device_info)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+      [req.organizationId, req.employeeId, category || 'geral', String(title).slice(0, 255), file_url || null, message || null, req.ip, req.headers['user-agent']]
     );
 
     // Notify RH admins
-    await query(
-      `INSERT INTO collaborator_notifications (organization_id, employee_id, title, message, type)
-       SELECT $1, e.id, 'Documento do supervisor', $3, 'document'
-       FROM employees e WHERE e.organization_id = $1 AND e.worker_profile IN ('administrativo') LIMIT 5`,
-      [req.organizationId, req.employeeId, title]
-    );
+    // O documento já está gravado: falha no aviso não é falha no envio.
+    try {
+      await query(
+        `INSERT INTO collaborator_notifications (organization_id, employee_id, title, message, type, reference_type, reference_id)
+         SELECT $1::uuid, e.id, 'Documento do supervisor', $2::text, 'document', 'inbound', $3::uuid
+         FROM employees e WHERE e.organization_id = $1::uuid AND e.worker_profile IN ('administrativo') LIMIT 5`,
+        [req.organizationId, title, result.rows[0].id]
+      );
+    } catch (e) { logError('supervisor.send-to-rh.notify', e); }
 
     res.json(result.rows[0]);
   } catch (err) {

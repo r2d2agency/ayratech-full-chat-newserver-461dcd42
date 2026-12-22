@@ -17,6 +17,7 @@ import { useDocumentDeliveries, useSendDocumentDelivery, useInboundDocumentsRH, 
 import { FileUploadInput } from "@/components/ui/file-upload-input";
 import { FileText, Send, Search, Megaphone, Loader2, Users, Eye, Globe, Monitor, Smartphone, MapPin, Clock, CheckCircle2 } from "lucide-react";
 import { format } from "date-fns";
+import { resolveMediaUrl } from "@/lib/media";
 
 const STATUS_MAP: Record<string, { label: string; variant: string }> = {
   criado: { label: 'Criado', variant: 'secondary' },
@@ -239,6 +240,7 @@ export default function RHDocumentos() {
                     <TableHead>Título</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead>Recebido em</TableHead>
+                    <TableHead>Arquivo</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -246,12 +248,20 @@ export default function RHDocumentos() {
                     <TableRow key={d.id}>
                       <TableCell><Badge variant="outline">{d.category}</Badge></TableCell>
                       <TableCell>{d.employee_name}</TableCell>
-                      <TableCell>{d.title}</TableCell>
+                      <TableCell>
+                        {d.title}
+                        {d.observation && <p className="text-xs text-muted-foreground whitespace-pre-wrap">{d.observation}</p>}
+                      </TableCell>
                       <TableCell><Badge variant="outline">{d.status}</Badge></TableCell>
                       <TableCell className="text-xs">{parseSafe(d.created_at, 'dd/MM/yy HH:mm')}</TableCell>
+                      <TableCell>
+                        {resolveMediaUrl(d.file_url)
+                          ? <a href={resolveMediaUrl(d.file_url)!} target="_blank" rel="noreferrer" className="text-sm text-primary underline">Abrir</a>
+                          : <span className="text-xs text-muted-foreground">Sem arquivo</span>}
+                      </TableCell>
                     </TableRow>
                   ))}
-                  {(inboundDocs || []).length === 0 && <TableRow><TableCell colSpan={5} className="text-center text-muted-foreground py-8">Nenhum documento recebido</TableCell></TableRow>}
+                  {(inboundDocs || []).length === 0 && <TableRow><TableCell colSpan={6} className="text-center text-muted-foreground py-8">Nenhum documento recebido</TableCell></TableRow>}
                 </TableBody>
               </Table>
             </Card>
