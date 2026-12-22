@@ -75,6 +75,11 @@ export function findBlockingCall<T extends QueueItem>(call: T, all: T[]): T | un
     return earlier.find((o) => o.url.endsWith('/checkin'));
   }
 
+  // A foto ANTES espera o tipo de ponto: sem ele o servidor recusa de vez e a
+  // foto seria pedida de novo.
+  const before = call.url.match(/(\/promotor\/routes\/[^/]+\/categories\/[^/]+)\/photo$/);
+  if (before) return earlier.find((o) => o.url.endsWith(`${before[1]}/point-type`));
+
   // A foto DEPOIS só sobe depois da foto ANTES da mesma categoria.
   const after = call.url.match(/(\/promotor\/routes\/[^/]+\/categories\/[^/]+)\/after-photo$/);
   if (after) return alive.find((o) => o.url.endsWith(`${after[1]}/photo`));

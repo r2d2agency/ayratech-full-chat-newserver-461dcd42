@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { routeProgress, describePending } from '../src/lib/route-pending.ts';
+import { routeProgress, describePending, photoWasLost } from '../src/lib/route-pending.ts';
 import { findBlockingCall } from '../src/lib/offline-queue-rules.ts';
 
 const brand = (id: string, cfg: any = {}) => ({ id, brand_id: `m-${id}`, brand_name: id, checklist_type: 'standard', require_category_photos: true, category_photo_mode: 'both', min_category_photos_after: 1, ...cfg });
@@ -99,4 +99,25 @@ test('a conclusão espera a foto do ponto extra que está na fila', () => {
   const photo = { id: 2, url: '/api/merch/promotor/routes/r1/photos', status: 'pending' };
   assert.equal(findBlockingCall(checkout, [checkout, photo]), photo);
   assert.equal(findBlockingCall(checkout, [checkout, { ...photo, url: '/api/merch/promotor/routes/r2/photos' }]), undefined);
+});
+
+test('foto entregue não é pedida de novo por causa de uma cópia antiga da rota', () => {
+  const min = 60_000;
+  const sentAt = 1_000 * min;
+  // Rota baixada antes da foto (internet ruim ao reabrir): não prova nada.
+  assert.equal(photoWasLost({ queued: false, savedAt: sentAt, fetchedAt: sentAt - 5 * min }), false);
+  assert.equal(photoWasLost({ queued: false, savedAt: sentAt, fetchedAt: undefined }), false);
+  // Ainda na fila: não se perdeu, por mais que demore.
+  assert.equal(photoWasLost({ queued: true, savedAt: sentAt, fetchedAt: sentAt + 60 * min }), false);
+  // Servidor consultado bem depois do envio e sem a foto: aí sim.
+  assert.equal(photoWasLost({ queued: false, savedAt: sentAt, fetchedAt: sentAt + 11 * min }), true);
+});
+
+test('a foto ANTES espera o tipo de ponto da mesma categoria', () => {
+  const C = '/api/merch/promotor/routes/r1/categories';
+  const type = { id: 1, url: `${C}/c1/point-type`, status: 'failed', attempts: 1 };
+  const photo = { id: 2, url: `${C}/c1/photo`, status: 'pending' };
+  assert.equal(findBlockingCall(photo, [type, photo]), type);
+  assert.equal(findBlockingCall(photo, [{ ...type, url: `${C}/c2/point-type` }, photo]), undefined);
+  assert.equal(findBlockingCall(photo, [{ ...type, id: 3 }, photo]), undefined);
 });

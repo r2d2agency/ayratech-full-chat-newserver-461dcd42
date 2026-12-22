@@ -24,8 +24,12 @@ export function mergeExtraExecutions(route: any, extras: any[]): any {
 
 /** Detalhe da rota já com o que foi feito no aparelho e ainda está na fila. */
 export async function fetchPromotorRoute(id: string) {
+  // Hora em que o servidor foi consultado: a tela usa para saber se esta cópia
+  // já deveria conter a foto enviada (photoWasLost).
+  const fetchedAt = Date.now();
   const route = await api<any>(`/api/merch/promotor/routes/${id}`);
-  return mergeExtraExecutions(applyActionsToRoute(route, await getPendingActions()), await queuedExtraExecutions(id));
+  const merged = mergeExtraExecutions(applyActionsToRoute(route, await getPendingActions()), await queuedExtraExecutions(id));
+  return merged ? { ...merged, _fetched_at: fetchedAt } : merged;
 }
 
 /** Baixa as rotas de hoje e de amanhã (agenda, checklists e contagens). */

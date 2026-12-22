@@ -696,22 +696,23 @@ function useOfflineSyncState() {
           timeoutMs: QUEUE_CALL_TIMEOUT_MS,
         });
 
+        // Guarda a hora da entrega antes de sair da fila: até a tela baixar a
+        // rota de novo, é isto que mostra que a foto já foi tirada.
+        const sentPhoto = call.url.match(/\/promotor\/routes\/([^/]+)\/categories\/([^/]+)\/(photo|after-photo)$/);
+        if (sentPhoto) {
+          const bodyData: any = call.body && typeof call.body === 'object' ? call.body : {};
+          const isAfter = sentPhoto[3] === 'after-photo';
+          await db.offline_category_states.put({
+            key: `${isAfter ? 'category' : 'category-before'}:${sentPhoto[1]}:${sentPhoto[2]}:${bodyData.route_brand_id || 'null'}`,
+            accountKey: call.accountKey ?? accountKey,
+            routeId: sentPhoto[1], categoryId: sentPhoto[2], routeBrandId: bodyData.route_brand_id || null,
+            photoType: isAfter ? 'after' : 'before', photoCount: Array.isArray(bodyData.photos) ? bodyData.photos.length : 1,
+            status: 'synced', updatedAt: Date.now(),
+          }).catch(() => {});
+        }
         await db.pending_api_calls.delete(call.id!);
         progressed();
         await clearActionForCall(call);
-        if (call.url.includes('/categories/') && call.url.includes('/after-photo')) {
-          const routeMatch = call.url.match(/\/promotor\/routes\/([^/]+)\/categories\/([^/]+)\/after-photo/);
-          if (routeMatch) {
-            const bodyData = typeof call.body === 'object' ? call.body : {};
-            const stateKey = `category:${routeMatch[1]}:${routeMatch[2]}:${bodyData.route_brand_id || 'null'}`;
-            await db.offline_category_states.put({
-              key: stateKey, accountKey: call.accountKey ?? accountKey,
-              routeId: routeMatch[1], categoryId: routeMatch[2], routeBrandId: bodyData.route_brand_id || null,
-              photoType: 'after', photoCount: Array.isArray(bodyData.photos) ? bodyData.photos.length : 1,
-              status: 'synced', updatedAt: Date.now(),
-            });
-          }
-        }
         setSyncProgress(p => ({ ...p, done: p.done + 1 }));
         logger.info('[OfflineSync] Chamada API concluída', { url: call.url });
       } catch (err: any) {

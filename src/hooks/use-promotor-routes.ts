@@ -55,6 +55,9 @@ export function usePromotorRouteDetail(id?: string) {
     queryFn: () => fetchPromotorRoute(id!),
     enabled: !!id,
     staleTime: ROUTE_STALE_TIME,
+    // Mostra a cópia guardada na hora e confere com o servidor: a fila pode ter
+    // enviado fotos com esta tela fechada.
+    refetchOnMount: 'always',
     gcTime: ROUTE_CACHE_TIME,
     retry: (failureCount, error) => {
       // Don't retry on 404 (route not found) or 403

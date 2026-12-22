@@ -32,6 +32,14 @@ export interface RouteProgress {
 
 export const photoKey = (categoryId: any, routeBrandId: any) => `${categoryId ?? 'null'}_${routeBrandId || 'null'}`;
 
+/**
+ * A foto guardada no aparelho se perdeu? Só dá para afirmar isso com a rota
+ * baixada do servidor DEPOIS do envio. Com uma cópia antiga na tela (internet
+ * ruim, app reaberto), a foto já entregue parecia perdida e era pedida de novo.
+ */
+export const photoWasLost = ({ queued, savedAt, fetchedAt }: { queued: boolean; savedAt?: number; fetchedAt?: number }) =>
+  !queued && !!fetchedAt && fetchedAt - (savedAt || 0) > 10 * 60_000;
+
 // Para baixo: 100% só quando não falta nada.
 const pctOf = (done: number, total: number) => (total > 0 ? Math.floor((done / total) * 100) : 0);
 

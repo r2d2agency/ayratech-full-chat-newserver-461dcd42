@@ -35,7 +35,7 @@ import {
 import { toast } from "sonner";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { isTerminalCall } from "@/lib/offline-queue-rules";
-import { routeProgress, describePending, photoKey, type LocalEvidence } from "@/lib/route-pending";
+import { routeProgress, describePending, photoKey, photoWasLost, type LocalEvidence } from "@/lib/route-pending";
 import { forgetLocalEvidence, EVIDENCE_EVENT } from "@/lib/route-evidence";
 import {
   MapPin, Camera, Check, AlertTriangle, Archive, Clock,
@@ -1166,12 +1166,14 @@ export default function PromotorRota() {
       const localStates = await db.offline_category_states
         .where('routeId').equals(id)
         .toArray();
-      // Nada mais na fila desta categoria e a foto, registrada há mais de 10
-      // minutos, não consta no servidor: ela se perdeu. Não finge que foi tirada.
-      const lost = (kind: 'before' | 'after', catId: any, rbId: any, savedAt: number) =>
-        isOnline && Date.now() - (savedAt || 0) > 10 * 60_000 &&
-        !queuedCalls.some((c) => c.accountKey === accountKey && c.url.endsWith(`/promotor/routes/${id}/categories/${catId}/${kind === 'after' ? 'after-photo' : 'photo'}`) &&
-          ((c.body as any)?.route_brand_id || null) === (rbId || null));
+      // Nada mais na fila desta categoria e o servidor, consultado depois do
+      // envio, não tem a foto: ela se perdeu. Não finge que foi tirada.
+      const lost = (kind: 'before' | 'after', catId: any, rbId: any, savedAt: number) => photoWasLost({
+        savedAt,
+        fetchedAt: route?._fetched_at,
+        queued: queuedCalls.some((c) => c.accountKey === accountKey && c.url.endsWith(`/promotor/routes/${id}/categories/${catId}/${kind === 'after' ? 'after-photo' : 'photo'}`) &&
+          ((c.body as any)?.route_brand_id || null) === (rbId || null)),
+      });
       const restored: Record<string, boolean> = {};
       const restoredBefore: Record<string, boolean> = {};
       for (const state of localStates) {
@@ -1223,7 +1225,9 @@ export default function PromotorRota() {
       const storageKey = `promotor-after-photo:${id}:${group.catId}:${groupBrandId}`;
       try {
         const marker = localStorage.getItem(storageKey);
-        if (marker && !lost('after', group.catId, group.execs[0]?.route_brand_id, Number(JSON.parse(marker)?.savedAt))) {
+        // O envio renova a hora em offline_category_states, não neste marcador.
+        const sentAt = localStates.find((s) => s.key === `category:${id}:${group.catId}:${groupBrandId}`)?.updatedAt || 0;
+        if (marker && !lost('after', group.catId, group.execs[0]?.route_brand_id, Math.max(sentAt, Number(JSON.parse(marker)?.savedAt) || 0))) {
           // O agrupamento visual usa o nome da categoria, enquanto as regras
           // globais usam categoryId_routeBrandId. Restaurar os dois formatos
           // evita que a foto local desapareça ao sair e reabrir a rota.
@@ -1245,7 +1249,7 @@ export default function PromotorRota() {
     };
     void restoreFromQueue();
     return () => { cancelled = true; };
-  }, [groupedExecs, id, isOnline]);
+  }, [groupedExecs, id, isOnline, route?._fetched_at]);
 
   const productsWithExtraPoint = useMemo(() => {
     const set = new Set<string>();
