@@ -1734,9 +1734,12 @@ router.post('/inbound-documents', authenticatePromotor, async (req, res) => {
       `INSERT INTO rh_inbound_documents (organization_id, employee_id, category, title, file_url, observation, ip_address, device_info) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
       [req.organizationId, req.employeeId, category, title || category, file_url, observation, req.ip, req.headers['user-agent']]
     );
-    // Notify RH
-    await query(`INSERT INTO collaborator_notifications (organization_id, employee_id, title, message, type, reference_type, reference_id) SELECT $1, e.id, 'Documento recebido do colaborador', $3, 'document', 'inbound', $4 FROM employees e WHERE e.organization_id = $1 AND e.worker_profile IN ('administrativo','supervisor') LIMIT 5`,
-      [req.organizationId, req.employeeId, `${category} enviado`, result.rows[0].id]);
+    // O documento já está gravado: se o aviso ao RH falhar, o envio não falhou.
+    // Antes o app mostrava "Erro" e a pessoa reenviava o mesmo atestado.
+    try {
+      await query(`INSERT INTO collaborator_notifications (organization_id, employee_id, title, message, type, reference_type, reference_id) SELECT $1::uuid, e.id, 'Documento recebido do colaborador', $2::text, 'document', 'inbound', $3::uuid FROM employees e WHERE e.organization_id = $1::uuid AND e.worker_profile IN ('administrativo','supervisor') LIMIT 5`,
+        [req.organizationId, `${category} enviado`, result.rows[0].id]);
+    } catch (e) { logError('promotor.inbound-doc.notify', e); }
     res.json(result.rows[0]);
   } catch (err) {
     logError('promotor.inbound-doc', err);
