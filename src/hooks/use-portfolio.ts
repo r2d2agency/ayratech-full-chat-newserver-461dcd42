@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import type { DayPanel } from "@/lib/day-plan";
 import type { WeekPanel } from "@/lib/week-panel";
 
 export type SingleBrandConfig = { enabled: boolean; brand_id: string | null };
@@ -27,6 +28,14 @@ export function usePortfolioWeek(enabled: boolean, start: string) {
   return useQuery({
     queryKey: ["pdv-portfolio", "week", start], enabled, placeholderData: (old) => old,
     queryFn: () => api<WeekPanel>(`${BASE}/week${start ? `?start=${start}` : ""}`),
+  });
+}
+
+/** Plano do dia dos promotores, de toda a empresa. */
+export function usePortfolioDay(enabled: boolean, date: string) {
+  return useQuery({
+    queryKey: ["pdv-portfolio", "day", date], enabled, placeholderData: (old) => old, refetchInterval: 60_000,
+    queryFn: () => api<DayPanel>(`${BASE}/day-plans${date ? `?date=${date}` : ""}`),
   });
 }
 

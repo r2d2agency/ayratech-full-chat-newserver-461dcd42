@@ -7,6 +7,7 @@ import { ensureExtraManagersColumn, managedBy } from '../lib/employee-managers.j
 import { setRequestContext } from '../request-context.js';
 import { routeExecutorReady } from '../lib/route-executor.js';
 import { reactivateIfRescheduled, weekPanel } from '../lib/route-postpone.js';
+import { dayPanel } from '../lib/day-plan.js';
 
 const router = express.Router();
 // Supervisores adicionais do colaborador (employees.extra_manager_ids)
@@ -124,6 +125,12 @@ router.get('/me', authenticateSupervisor, async (req, res) => {
 router.get('/week', authenticateSupervisor, async (req, res) => {
   try { res.json(await weekPanel(req.organizationId, { start: req.query.start, supervisorId: req.employeeId })); }
   catch (err) { logError('supervisor.week', err); res.status(500).json({ error: 'Erro ao carregar a semana' }); }
+});
+
+// Plano do dia da equipe: planejado, em execução e o que falta
+router.get('/day-plans', authenticateSupervisor, async (req, res) => {
+  try { res.json(await dayPanel(req.organizationId, { date: req.query.date, supervisorId: req.employeeId })); }
+  catch (err) { logError('supervisor.day_plans', err); res.status(500).json({ error: 'Erro ao carregar o plano do dia' }); }
 });
 
 // List routes of subordinates

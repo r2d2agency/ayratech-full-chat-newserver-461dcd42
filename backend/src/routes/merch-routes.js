@@ -26,6 +26,7 @@ import { ensureRouteExecutorColumn, routeExecutorReady, routeExecutor, canWorkRo
 import { once } from '../lib/once.js';
 import { myPdvs, startChosenPdv } from '../lib/pdv-portfolio.js';
 import { postponeRoute, reactivateIfRescheduled } from '../lib/route-postpone.js';
+import { saveDayPlan } from '../lib/day-plan.js';
 import { withPunchLock } from '../lib/punch-write.js';
 
 
@@ -4377,6 +4378,9 @@ router.get('/promotor/my-pdvs', promotorAuth, async (req, res) => {
   try { res.json(await myPdvs(req.employeeId)); }
   catch (err) { logError('promotor.my_pdvs', err); res.status(500).json({ error: 'Erro ao carregar as lojas' }); }
 });
+
+// Promotor: lojas que vai visitar hoje, na ordem
+router.put('/promotor/day-plan', promotorAuth, saveDayPlan);
 
 // Promotor: adia a rota inteira, com motivo
 router.post('/promotor/routes/:id/postpone', promotorAuth, postponeRoute);

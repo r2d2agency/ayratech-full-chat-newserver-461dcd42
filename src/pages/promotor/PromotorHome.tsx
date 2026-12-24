@@ -1352,7 +1352,7 @@ export default function PromotorHome() {
         </div>
 
         {data && myPdvs?.enabled && <MyPdvs data={myPdvs} todayRoutes={todayRoutes} busyId={openingPdv}
-          onChoose={(row) => { setOpeningPdv(row.pdv.id); void choosePdv(row).finally(() => setOpeningPdv(null)); }} />}
+          onChoose={(row) => { setOpeningPdv(row.pdv.id); void choosePdv(row).finally(() => setOpeningPdv(null)); }} onPostpone={setPostponing} />}
 
         {/* ======= SCENARIO 1: HAS ROUTES TODAY ======= */}
         {hasRoutesToday && (

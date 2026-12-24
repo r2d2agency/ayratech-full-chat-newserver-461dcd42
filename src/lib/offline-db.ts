@@ -72,7 +72,7 @@ export interface OfflineCategoryState {
 export interface OfflineActionState {
   key: string;
   accountKey: string | null;
-  type: 'checkin' | 'pdv_checkout' | 'route_completed' | 'punch' | 'postponed';
+  type: 'checkin' | 'pdv_checkout' | 'route_completed' | 'punch' | 'postponed' | 'day_plan';
   routeId?: string | null;
   pdvId?: string | null;
   slotKey?: string | null;

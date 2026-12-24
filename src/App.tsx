@@ -126,6 +126,7 @@ import SupervisorHome from "./pages/supervisor/SupervisorHome";
 import SupervisorAgenda from "./pages/supervisor/SupervisorAgenda";
 import SupervisorRotas from "./pages/supervisor/SupervisorRotas";
 import SupervisorSemana from "./pages/supervisor/SupervisorSemana";
+import SupervisorPlanoDia from "./pages/supervisor/SupervisorPlanoDia";
 import SupervisorMapa from "./pages/supervisor/SupervisorMapa";
 import SupervisorEquipe from "./pages/supervisor/SupervisorEquipe";
 import SupervisorPonto from "./pages/supervisor/SupervisorPonto";
@@ -424,6 +425,7 @@ const App = () => (
             {/* Supervisor App */}
             <Route path="/supervisor/login" element={<SupervisorLogin />} />
             <Route path="/supervisor/home" element={<SupervisorHome />} />
+            <Route path="/supervisor/plano-do-dia" element={<SupervisorPlanoDia />} />
             <Route path="/supervisor/semana" element={<SupervisorSemana />} />
             <Route path="/supervisor/agenda" element={<SupervisorAgenda />} />
             <Route path="/supervisor/rotas" element={<SupervisorRotas />} />

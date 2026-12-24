@@ -3,9 +3,9 @@ import { SupervisorLayout } from './SupervisorLayout';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import {
-  Route, Calendar, Users, Clock, MapPin, FileText, Store,
+  Route, Calendar, CalendarCheck, Users, Clock, MapPin, FileText, Store,
 } from 'lucide-react';
-import { useSupervisorWeek } from '@/hooks/use-supervisor';
+import { useSupervisorDay, useSupervisorWeek } from '@/hooks/use-supervisor';
 
 const tiles = [
   { label: 'Rotas', icon: Route, path: '/supervisor/rotas', desc: 'Supervisionar e ajustar rotas' },
@@ -18,10 +18,13 @@ const tiles = [
 export default function SupervisorHome() {
   const navigate = useNavigate();
   const { data: week } = useSupervisorWeek();
+  const { data: day } = useSupervisorDay();
+  const sum = (key: 'left' | 'in_progress') => (day?.promoters || []).reduce((n, p) => n + p[key], 0);
   const missing = week?.pdvs?.filter((p) => p.missing > 0).length || 0;
   const postponed = week?.pdvs?.filter((p) => p.postponed).length || 0;
   const shown = week?.enabled
-    ? [{ label: 'Semana das lojas', icon: Store, path: '/supervisor/semana', desc: `${missing} faltando • ${postponed} adiada(s)` }, ...tiles]
+    ? [{ label: 'Plano do dia', icon: CalendarCheck, path: '/supervisor/plano-do-dia', desc: `${sum('in_progress')} em execução • ${sum('left')} faltando` },
+      { label: 'Semana das lojas', icon: Store, path: '/supervisor/semana', desc: `${missing} faltando • ${postponed} adiada(s)` }, ...tiles]
     : tiles;
   return (
     <SupervisorLayout>

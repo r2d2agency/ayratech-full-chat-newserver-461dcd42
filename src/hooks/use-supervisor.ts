@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import type { DayPanel } from '@/lib/day-plan';
 import type { WeekPanel } from '@/lib/week-panel';
 
 const supervisorApi = async <T>(endpoint: string, options: any = {}): Promise<T> => {
@@ -19,6 +20,16 @@ const supervisorApi = async <T>(endpoint: string, options: any = {}): Promise<T>
 };
 
 export { supervisorApi };
+
+/** Plano do dia da equipe (só empresas com escolha de loja ligada). */
+export function useSupervisorDay(date = '') {
+  return useQuery({
+    queryKey: ['supervisor-day-plans', date],
+    queryFn: () => supervisorApi<DayPanel>(`/api/supervisor/day-plans${date ? `?date=${date}` : ''}`),
+    placeholderData: (old) => old,
+    refetchInterval: 60_000,
+  });
+}
 
 /** Semana das lojas da equipe (só empresas com escolha de loja ligada). */
 export function useSupervisorWeek(start = '') {

@@ -5,6 +5,7 @@ import { authenticate } from '../middleware/auth.js';
 import { ensurePortfolioSchema, isUuid, readSingleBrandConfig, saveSingleBrandConfig, weekStartOf, weeklyVisits } from '../lib/pdv-portfolio.js';
 import { saoPauloDateStr } from '../lib/offline-instant.js';
 import { weekPanel } from '../lib/route-postpone.js';
+import { dayPanel } from '../lib/day-plan.js';
 
 // Painel: opção de marca única, carteira de PDVs por promotor e meta semanal.
 const router = Router();
@@ -61,6 +62,8 @@ router.get('/', handle('portfolio.list', async (req, res) => {
 }));
 
 router.get('/week', handle('portfolio.week', async (req, res) => res.json(await weekPanel(req.orgId, { start: req.query.start }))));
+
+router.get('/day-plans', handle('portfolio.day', async (req, res) => res.json(await dayPanel(req.orgId, { date: req.query.date }))));
 
 const idList = (v) => [...new Set(Array.isArray(v) ? v : [])];
 const allOwned = async (table, orgId, ids) => ids.length > 0 && ids.every(isUuid)

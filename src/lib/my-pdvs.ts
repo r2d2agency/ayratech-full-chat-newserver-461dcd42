@@ -1,3 +1,4 @@
+import type { DayPlan } from './day-plan.ts';
 import type { PostponedInfo } from './week-panel.ts';
 
 // "Meus PDVs": o promotor escolhe a loja do dia. A rota nasce no check-in; até o
@@ -10,6 +11,8 @@ export interface MyPdv {
   visits_per_week: number; done_this_week: number; done_today: boolean; product_ids: string[];
   teammate: { name: string; status: string } | null;
   postponed?: PostponedInfo | null;
+  /** Colegas que têm esta loja no plano de hoje. */
+  planned_by?: string[];
 }
 
 export interface MyPdvs {
@@ -18,6 +21,8 @@ export interface MyPdvs {
   checklist?: Record<string, any>;
   products?: Record<string, any>;
   pdvs?: MyPdv[];
+  /** Plano de hoje. `undefined`: servidor ainda sem esta função. */
+  plan?: DayPlan | null;
 }
 
 /** Segunda-feira da semana de `date` ('YYYY-MM-DD'). */
@@ -52,8 +57,9 @@ export function pdvRows(data: MyPdvs, todayRoutes: any[], today: string): PdvRow
     const goal = pdv.visits_per_week || 0;
     // Adiada agora neste aparelho, ou antes por alguém e ainda não retomada.
     const local = mine.find((r) => r.status === 'postponed');
+    const skip = data.plan?.date === today ? data.plan.items.find((i) => i.pdv_id === pdv.id)?.skip : null;
     const postponed = open || finished ? null
-      : local ? { date: today, reason: local.postponed_reason || 'Sem motivo', by: null } : pdv.postponed || null;
+      : skip ? { date: today, reason: skip.reason, by: null } : local ? { date: today, reason: local.postponed_reason || 'Sem motivo', by: null } : pdv.postponed || null;
     const state: PdvState = open ? 'open' : finished ? 'done_today' : postponed ? 'postponed' : !goal ? 'free' : done < goal ? 'missing' : 'met';
     return { pdv, done, goal, state, route: open || finished, postponed, teammate: sameDay ? pdv.teammate : null };
   });

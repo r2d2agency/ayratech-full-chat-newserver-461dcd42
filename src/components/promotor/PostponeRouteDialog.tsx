@@ -14,19 +14,34 @@ import { routeSlotKey } from "@/lib/route-slot";
 
 const REASONS = ["Caminhão não descarregou", "Loja fechada", "Loja não liberou a entrada", "Outro motivo"];
 
+const NO_REASON = "Só tirar do plano, sem motivo";
+
+interface Props {
+  route: any | null; onClose: () => void; onDone?: () => void;
+  /** Loja do plano que ainda não tem rota: devolve o motivo (vazio se só desmarcou). */
+  onSkip?: (reason: string, note: string | null) => Promise<void>;
+}
+
 /** Adia a rota inteira: a loja fica pendente até alguém voltar nela. */
-export function PostponeRouteDialog({ route, onClose, onDone }: { route: any | null; onClose: () => void; onDone?: () => void }) {
+export function PostponeRouteDialog({ route, onClose, onDone, onSkip }: Props) {
   const qc = useQueryClient();
   const { isOnline, queueApiCall } = useOfflineSync();
   const [reason, setReason] = useState(REASONS[0]);
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
-  useEffect(() => { if (route) { setReason(REASONS[0]); setNote(""); } }, [route]);
+  const open = !!route;
+  useEffect(() => { if (open) { setReason(REASONS[0]); setNote(""); } }, [open]);
   const needsNote = reason === "Outro motivo" && !note.trim();
 
   const save = async () => {
     if (!route || saving || needsNote) return;
     setSaving(true);
+    if (onSkip) {
+      try { await onSkip(reason === NO_REASON ? "" : reason, note.trim() || null); onClose(); }
+      catch (e: any) { toast.error(e?.message || "Não foi possível mudar o plano"); }
+      finally { setSaving(false); }
+      return;
+    }
     const url = `/api/merch/promotor/routes/${route.id}/postpone`;
     const body = { reason, note: note.trim() || null };
     const at = new Date().toISOString();
@@ -69,20 +84,22 @@ export function PostponeRouteDialog({ route, onClose, onDone }: { route: any | n
     <Dialog open={!!route} onOpenChange={(open) => { if (!open && !saving) onClose(); }}>
       <DialogContent className="max-w-sm">
         <DialogHeader>
-          <DialogTitle>Adiar rota</DialogTitle>
-          <DialogDescription>{route?.pdv_name}. A loja continua pendente e pode ser retomada em "Meus PDVs".</DialogDescription>
+          <DialogTitle>{onSkip ? "Não vou fazer hoje" : "Adiar rota"}</DialogTitle>
+          <DialogDescription>
+            {onSkip ? `${route?.pdv_name}. A loja sai do plano de hoje e volta para "Meus PDVs".` : `${route?.pdv_name}. A loja continua pendente e pode ser retomada em "Meus PDVs".`}
+          </DialogDescription>
         </DialogHeader>
         <RadioGroup value={reason} onValueChange={setReason} className="gap-1">
-          {REASONS.map((r) => (
+          {(onSkip ? [...REASONS, NO_REASON] : REASONS).map((r) => (
             <Label key={r} className="flex items-center gap-3 rounded-md border p-3 text-sm font-normal cursor-pointer">
               <RadioGroupItem value={r} /> {r}
             </Label>
           ))}
         </RadioGroup>
-        <Textarea aria-label="Observação" placeholder={reason === "Outro motivo" ? "Conte o motivo" : "Observação (opcional)"} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />
+        {reason !== NO_REASON && <Textarea aria-label="Observação" placeholder={reason === "Outro motivo" ? "Conte o motivo" : "Observação (opcional)"} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />}
         <DialogFooter className="gap-2">
           <Button variant="outline" onClick={onClose} disabled={saving}>Cancelar</Button>
-          <Button onClick={() => { void save(); }} disabled={saving || needsNote}>{saving ? "Adiando..." : "Confirmar adiamento"}</Button>
+          <Button onClick={() => { void save(); }} disabled={saving || needsNote}>{saving ? "Salvando..." : onSkip ? "Confirmar" : "Confirmar adiamento"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

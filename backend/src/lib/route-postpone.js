@@ -11,23 +11,33 @@ import { canWorkRoute, routeExecutor } from './route-executor.js';
 import { managedBy } from './employee-managers.js';
 import { ensurePortfolioSchema, isUuid, readSingleBrandConfig, weekStartOf } from './pdv-portfolio.js';
 
-/** Lojas com rota adiada ainda não retomada: Map pdv_id -> resumo. */
+/** Lojas pendentes: rota adiada, ou tirada do plano com motivo, e ainda não retomada. Map pdv_id -> resumo. */
 export async function pendingPostponed(orgId, pdvIds = null) {
   const r = await query(
     `SELECT r.pdv_id, r.promoter_id, r.supervisor_id, r.notes, r.postponed_reason AS reason, r.postponed_note AS note,
-            TO_CHAR(r.postponed_at AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD') AS date, e.full_name AS by_name
+            TO_CHAR(r.postponed_at AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD') AS date, e.full_name AS by_name, r.postponed_at AS at
        FROM merch_routes r LEFT JOIN employees e ON e.id = r.postponed_by
       WHERE r.organization_id=$1 AND r.status='postponed' AND ($2::uuid[] IS NULL OR r.pdv_id = ANY($2::uuid[]))
         AND NOT EXISTS (SELECT 1 FROM merch_routes n
               WHERE n.organization_id = r.organization_id AND n.pdv_id = r.pdv_id
                 AND n.status IN ('in_progress','completed') AND n.checkin_at > r.postponed_at)
-      ORDER BY r.postponed_at`, [orgId, pdvIds]);
+     UNION ALL
+     SELECT i.pdv_id, NULL, NULL, NULL, i.skip->>'reason', i.skip->>'note', TO_CHAR(d.plan_date, 'YYYY-MM-DD'), e.full_name, (i.skip->>'at')::timestamptz
+       FROM promoter_day_plans d JOIN employees e ON e.id = d.employee_id
+       CROSS JOIN LATERAL jsonb_to_recordset(d.items) AS i(pdv_id uuid, skip jsonb)
+      WHERE d.organization_id=$1 AND jsonb_typeof(i.skip) = 'object' AND ($2::uuid[] IS NULL OR i.pdv_id = ANY($2::uuid[]))
+        AND NOT EXISTS (SELECT 1 FROM merch_routes n
+              WHERE n.organization_id = d.organization_id AND n.pdv_id = i.pdv_id AND n.status IN ('in_progress','completed')
+                AND (n.checkin_at > (i.skip->>'at')::timestamptz OR n.visit_date = d.plan_date))
+      ORDER BY at`, [orgId, pdvIds]);
   const byPdv = new Map();
   for (const row of r.rows) {
     const prev = byPdv.get(row.pdv_id);
     byPdv.set(row.pdv_id, {
       since: prev?.since || row.date, count: (prev?.count || 0) + 1, date: row.date, reason: row.reason, note: row.note, by: row.by_name,
-      promoter_ids: [...(prev?.promoter_ids || []), row.promoter_id], supervisor_id: row.supervisor_id, notes: row.notes,
+      // Loja só tirada do plano não dá acesso a quem saiu da carteira.
+      promoter_ids: [...(prev?.promoter_ids || []), ...(row.promoter_id ? [row.promoter_id] : [])],
+      supervisor_id: row.supervisor_id || prev?.supervisor_id || null, notes: row.notes || prev?.notes || null,
     });
   }
   return byPdv;

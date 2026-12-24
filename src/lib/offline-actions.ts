@@ -9,6 +9,10 @@ export async function persistOfflineAction(action: Omit<OfflineActionState, 'key
   await db.offline_action_states.put({ ...action, key: keyOf(action), accountKey: null, status: 'pending', updatedAt: Date.now() });
 }
 
+/** Um plano gravado direto no servidor vale mais que o que estava na fila. */
+export const clearQueuedDayPlan = (employeeId: string | null) =>
+  db.offline_action_states.filter((a) => a.type === 'day_plan' && a.payload?.employeeId === employeeId).delete().catch(() => 0);
+
 export const getPendingActions = () =>
   db.offline_action_states.where('status').equals('pending').toArray().catch(() => [] as OfflineActionState[]);
 
@@ -46,6 +50,9 @@ export async function clearActionForCall(call: { url: string; body?: any }) {
       .delete();
   } else if (call.url.endsWith('/api/promotor/punch')) {
     await db.offline_action_states.filter((a) => a.type === 'punch' && a.slotKey === call.body?.local_id).delete();
+  } else if (call.url.endsWith('/promotor/day-plan')) {
+    // Só o plano desta chamada: um mais novo pode estar logo atrás na fila.
+    await db.offline_action_states.filter((a) => a.type === 'day_plan' && a.payload?.plan?.saved_at === call.body?.offline_at).delete();
   } else if (call.url.endsWith('/promotor/pdv-checkout')) {
     const slot = String(call.body?.slot_time || '00:00').slice(0, 5);
     await db.offline_action_states

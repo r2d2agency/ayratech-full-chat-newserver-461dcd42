@@ -10,6 +10,7 @@ import { once } from './once.js';
 import { resolveOfflineInstant, saoPauloDateStr } from './offline-instant.js';
 import { canWorkRoute } from './route-executor.js';
 import { pendingPostponed, postponedInfo } from './route-postpone.js';
+import { plannedByOthers, readDayPlan } from './day-plan.js';
 
 const SETTING_KEY = 'single_brand_config';
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -30,6 +31,15 @@ export const ensurePortfolioSchema = once(async () => {
   await query(`ALTER TABLE merch_routes ADD COLUMN IF NOT EXISTS postponed_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS postponed_reason TEXT,
     ADD COLUMN IF NOT EXISTS postponed_note TEXT, ADD COLUMN IF NOT EXISTS postponed_by UUID`);
   await query(`CREATE INDEX IF NOT EXISTS idx_merch_routes_postponed ON merch_routes(organization_id, pdv_id) WHERE status='postponed'`);
+  await query(`CREATE TABLE IF NOT EXISTS promoter_day_plans (
+    employee_id UUID NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    plan_date DATE NOT NULL,
+    organization_id UUID NOT NULL,
+    items JSONB NOT NULL DEFAULT '[]',
+    saved_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (employee_id, plan_date)
+  )`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_day_plans_org ON promoter_day_plans(organization_id, plan_date)`);
 });
 
 export async function readSingleBrandConfig(orgId) {
@@ -112,7 +122,7 @@ export async function myPdvs(employeeId) {
       ORDER BY p.name`,
     [employeeId, orgId, mine])).rows;
   const ids = pdvs.map((p) => p.id);
-  const [visits, mix, others, brand, checklist] = await Promise.all([
+  const [visits, mix, others, brand, checklist, plan, planned] = await Promise.all([
     weeklyVisits(orgId, weekStart, ids),
     query(
       `SELECT pbp.pdv_id, pr.id AS product_id, pr.category_id, pr.name AS product_name, pr.sku, pr.barcode, pr.image_url,
@@ -130,6 +140,8 @@ export async function myPdvs(employeeId) {
         ORDER BY r.pdv_id, (r.status='in_progress') DESC, r.checkin_at DESC`, [orgId, today, ids, employeeId]),
     query(`SELECT id, name, logo_url FROM merch_brands WHERE id=$1`, [config.brand_id]),
     activeChecklist(orgId, config.brand_id),
+    readDayPlan(employeeId, today),
+    plannedByOthers(orgId, today, employeeId),
   ]);
   // Cada produto vai uma vez só; as lojas guardam apenas os ids do mix.
   const products = {};
@@ -140,7 +152,7 @@ export async function myPdvs(employeeId) {
   }
   const c = checklist || {};
   return {
-    enabled: true, today, week_start: weekStart, organization_id: orgId,
+    enabled: true, today, week_start: weekStart, organization_id: orgId, plan,
     brand: brand.rows[0] || { id: config.brand_id, name: null, logo_url: null },
     // Mesmos padrões do detalhe da rota quando o checklist não define o campo.
     checklist: {
@@ -159,7 +171,7 @@ export async function myPdvs(employeeId) {
     products,
     pdvs: pdvs.map((p) => ({
       ...p, done_this_week: visits.get(p.id)?.done || 0, done_today: visits.get(p.id)?.today === true, product_ids: mixOf.get(p.id) || [],
-      teammate: others.rows.find((o) => o.pdv_id === p.id) || null, postponed: postponedInfo(pending.get(p.id)),
+      teammate: others.rows.find((o) => o.pdv_id === p.id) || null, postponed: postponedInfo(pending.get(p.id)), planned_by: planned.get(p.id) || [],
     })),
   };
 }
