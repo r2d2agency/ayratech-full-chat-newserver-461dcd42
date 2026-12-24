@@ -7,6 +7,8 @@ import type { PostponedInfo } from './week-panel.ts';
 
 export interface MyPdv {
   id: string; name: string; address: string | null; city: string | null; type?: string | null;
+  /** Ausentes enquanto o servidor ou a lista guardada forem de antes destes campos. */
+  client_name?: string | null; neighborhood?: string | null; state?: string | null; zip_code?: string | null;
   latitude: any; longitude: any; radius_meters: any; geofence_polygon: any;
   visits_per_week: number; done_this_week: number; done_today: boolean; product_ids: string[];
   teammate: { name: string; status: string } | null;

@@ -49,7 +49,7 @@ export default function DayMapDialog({ title, stops, onClose }: { title: string;
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>
-            A linha mostra a ordem das lojas. O caminho pelas ruas abre no Google Maps.{!navigator.onLine && " Sem internet, o fundo do mapa pode não aparecer."}
+            {stops.length > 1 && "A linha mostra a ordem das lojas. "}O caminho pelas ruas abre no Google Maps.{!navigator.onLine && " Sem internet, o fundo do mapa pode não aparecer."}
           </DialogDescription>
         </DialogHeader>
         {located ? <StopsMap stops={stops} /> : <p className="py-6 text-center text-sm text-muted-foreground">Nenhuma destas lojas tem localização cadastrada.</p>}

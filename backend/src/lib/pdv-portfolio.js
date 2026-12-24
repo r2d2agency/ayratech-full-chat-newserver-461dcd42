@@ -114,7 +114,7 @@ export async function myPdvs(employeeId) {
   // Loja adiada por ele aparece mesmo fora da carteira: é por ali que se retoma.
   const mine = [...pending].filter(([, x]) => x.promoter_ids.includes(employeeId)).map(([id]) => id);
   const pdvs = (await query(
-    `SELECT p.id, p.name, p.address, p.city, p.type, p.latitude, p.longitude, p.radius_meters, p.geofence_polygon,
+    `SELECT p.id, p.name, p.client_name, p.address, p.neighborhood, p.city, p.state, p.zip_code, p.type, p.latitude, p.longitude, p.radius_meters, p.geofence_polygon,
             COALESCE(p.visits_per_week, 0)::int AS visits_per_week
        FROM pdvs p
       WHERE p.organization_id=$2 AND p.active IS NOT FALSE
