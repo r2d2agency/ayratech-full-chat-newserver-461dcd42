@@ -1297,8 +1297,14 @@ router.get('/consolidated-timesheet', async (req, res) => {
 
       const { workedMinutes: total_minutes } = dayBalance({ punches, schedule, dayType });
 
+      // As horas previstas saem do horário da escala, como no cartão: a tela de
+      // escalas não edita daily_hours, que ficava com o valor antigo.
+      const windowMinutes = entryMinutes != null && exitMinutes > entryMinutes
+        ? Math.max(0, exitMinutes - entryMinutes - (workSchedule.breakMinutes || 0)) : null;
+
       return {
         ...row,
+        daily_hours: row.daily_hours != null && windowMinutes != null ? windowMinutes / 60 : row.daily_hours,
         total_minutes: total_minutes,
         formatted_hours: formatHHMM(total_minutes),
         first_punch: punches[0]?.punched_at,
