@@ -187,7 +187,7 @@ async function linkImportedSchedule(orgId, employeeId, scheduleId) {
   const sched = await query('SELECT id FROM work_schedules WHERE id = $1 AND organization_id = $2', [scheduleId, orgId]);
   if (!sched.rows[0]) throw new Error('Jornada não encontrada');
   const current = await query(
-    'SELECT schedule_id FROM employee_schedules WHERE employee_id = $1 AND organization_id = $2 AND active = true ORDER BY start_date DESC LIMIT 1',
+    'SELECT schedule_id FROM employee_schedules WHERE employee_id = $1 AND organization_id = $2 AND active = true AND (end_date IS NULL OR end_date >= CURRENT_DATE) ORDER BY start_date DESC LIMIT 1',
     [employeeId, orgId]
   );
   if (current.rows[0]) return current.rows[0].schedule_id !== scheduleId;

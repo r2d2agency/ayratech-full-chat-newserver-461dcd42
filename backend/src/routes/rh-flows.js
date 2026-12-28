@@ -4,6 +4,7 @@ import { query } from '../db.js';
 import { authenticate } from '../middleware/auth.js';
 import { logError } from '../logger.js';
 import { employersInPeriod } from '../lib/rh-companies.js';
+import { assignPeriod } from '../lib/schedule-periods.js';
 
 const router = express.Router();
 router.use(authenticate);
@@ -354,14 +355,10 @@ router.post('/admission', async (req, res) => {
     // Atribuir jornada (opcional)
     if (b.schedule_id) {
       try {
-        await query(
-          `UPDATE employee_schedules SET active=false, end_date=CURRENT_DATE
-             WHERE employee_id=$1 AND active=true`, [b.employee_id]);
-        await query(
-          `INSERT INTO employee_schedules (organization_id, employee_id, schedule_id, start_date, active)
-           VALUES ($1,$2,$3,COALESCE($4::date, CURRENT_DATE), true)`,
-          [orgId, b.employee_id, b.schedule_id, empRow.admission_date || null]
-        );
+        const start = (await query(
+          `SELECT COALESCE(admission_date, (NOW() AT TIME ZONE 'America/Sao_Paulo')::date)::text AS d FROM employees WHERE id = $1`,
+          [b.employee_id])).rows[0].d;
+        await assignPeriod({ orgId, employeeIds: [b.employee_id], scheduleId: b.schedule_id, start });
       } catch (e) { logError('rh-flows.admission.schedule', e); }
     }
 

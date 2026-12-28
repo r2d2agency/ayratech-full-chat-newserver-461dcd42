@@ -605,8 +605,8 @@ router.get('/home', authenticatePromotor, async (req, res) => {
               AND es.organization_id = (SELECT organization_id FROM employees WHERE id = $1)
               AND es.active = true
               AND ws.active = true
-              AND es.start_date <= CURRENT_DATE
-              AND (es.end_date IS NULL OR es.end_date >= CURRENT_DATE)
+              AND es.start_date <= (NOW() AT TIME ZONE 'America/Sao_Paulo')::date
+              AND (es.end_date IS NULL OR es.end_date >= (NOW() AT TIME ZONE 'America/Sao_Paulo')::date)
             ORDER BY es.created_at DESC`,
           [empId]
         );

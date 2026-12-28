@@ -6,6 +6,9 @@ import { recordPunchOnce } from '../lib/punch-write.js';
 import { authenticate } from '../middleware/auth.js';
 import { logError } from '../logger.js';
 import { cleanCnpj, ensureCompanySchema, linkOn, loadLinks } from '../lib/rh-companies.js';
+import {
+  assignPeriod, br, closedEmployees, hasUncoveredPast, isDate, today, versionSchedule,
+} from '../lib/schedule-periods.js';
 
 const router = express.Router();
 
@@ -102,7 +105,8 @@ router.get('/schedules', authenticate, async (req, res) => {
     const orgId = await getUserOrgId(req.userId);
     const r = await query(
       `SELECT ws.*,
-        (SELECT COUNT(*) FROM employee_schedules es WHERE es.schedule_id = ws.id AND es.active) as assigned_count
+        (SELECT COUNT(DISTINCT es.employee_id) FROM employee_schedules es WHERE es.schedule_id = ws.id AND es.active
+           AND (es.end_date IS NULL OR es.end_date >= (NOW() AT TIME ZONE 'America/Sao_Paulo')::date)) as assigned_count
        FROM work_schedules ws WHERE ws.organization_id = $1 ORDER BY ws.name`,
       [orgId]
     );
@@ -136,7 +140,24 @@ router.put('/schedules/:id', authenticate, async (req, res) => {
     await ensureTables();
     const orgId = await getUserOrgId(req.userId);
     const b = req.body || {};
-    const r = await query(
+    // Com effective_from, o horário novo vale só dali em diante; sem ela, a edição
+    // corrige também os dias passados.
+    const from = b.effective_from || null;
+    if (from && !isDate(from)) return res.status(400).json({ error: 'Data de início inválida' });
+    if (from) {
+      const linked = await query(
+        `SELECT DISTINCT employee_id FROM employee_schedules
+          WHERE schedule_id=$1 AND organization_id=$2 AND active=true AND (end_date IS NULL OR end_date >= $3::date)`,
+        [req.params.id, orgId, from]
+      );
+      const closed = await closedEmployees(orgId, linked.rows.map((x) => x.employee_id), from);
+      if (closed.size) {
+        return res.status(409).json({
+          error: `${closed.size} colaborador(es) desta escala têm ponto fechado em algum dia a partir de ${br(from)}. Reabra o período ou escolha uma data posterior.`,
+        });
+      }
+    }
+    const update = (db) => db.query(
       `UPDATE work_schedules SET
         name=COALESCE($1,name), schedule_type=COALESCE($2,schedule_type),
         weekly_hours=COALESCE($3,weekly_hours), daily_hours=COALESCE($4,daily_hours),
@@ -152,6 +173,10 @@ router.put('/schedules/:id', authenticate, async (req, res) => {
        b.dsr_day, b.tolerance_minutes, b.night_shift, b.pattern, b.active, b.notes,
        req.params.id, orgId]
     );
+    const r = from
+      ? await versionSchedule({ orgId, scheduleId: req.params.id, from, update })
+      : await update({ query });
+    if (!r?.rows[0]) return res.status(404).json({ error: 'Escala não encontrada' });
     res.json(r.rows[0]);
   } catch (err) { logError('rh.schedules.update', err); res.status(500).json({ error: err.message }); }
 });
@@ -165,35 +190,41 @@ router.delete('/schedules/:id', authenticate, async (req, res) => {
   } catch (err) { logError('rh.schedules.delete', err); res.status(500).json({ error: err.message }); }
 });
 
-// Current active schedule for an employee
+// Escala em vigor hoje (ou a próxima a começar), com o histórico de períodos
 router.get('/employees/:id/schedule', authenticate, async (req, res) => {
   try {
     await ensureTables();
     const orgId = await getUserOrgId(req.userId);
     const r = await query(
-      `SELECT es.*, ws.name as schedule_name, ws.schedule_type, ws.entry_time, ws.exit_time, ws.workdays, ws.pattern
+      `SELECT es.*, es.start_date::text AS start_date, es.end_date::text AS end_date,
+              ws.name as schedule_name, ws.schedule_type, ws.entry_time, ws.exit_time, ws.workdays, ws.pattern
        FROM employee_schedules es
        JOIN work_schedules ws ON ws.id = es.schedule_id
        WHERE es.employee_id = $1 AND es.organization_id = $2 AND es.active = true
-       ORDER BY es.start_date DESC LIMIT 1`,
+       ORDER BY es.start_date DESC, es.created_at DESC`,
       [req.params.id, orgId]
     );
-    res.json(r.rows[0] || null);
+    const day = today();
+    const open = r.rows.filter((x) => !x.end_date || x.end_date >= day);
+    const current = open.find((x) => x.start_date <= day) || open[open.length - 1];
+    res.json(current ? {
+      ...current,
+      history: r.rows.map(({ id, schedule_name, start_date, end_date }) => ({ id, schedule_name, start_date, end_date })),
+    } : null);
   } catch (err) { logError('rh.employee.schedule', err); res.status(500).json({ error: err.message }); }
 });
-
 
 router.get('/schedules/:id/assignments', authenticate, async (req, res) => {
   try {
     await ensureTables();
     const orgId = await getUserOrgId(req.userId);
     const r = await query(
-      `SELECT es.*, e.full_name, e.cpf, p.name as pdv_name
+      `SELECT es.*, es.start_date::text AS start_date, es.end_date::text AS end_date, e.full_name, e.cpf, p.name as pdv_name
        FROM employee_schedules es
        JOIN employees e ON e.id = es.employee_id
        LEFT JOIN pdvs p ON p.id = es.pdv_id
        WHERE es.schedule_id = $1 AND es.organization_id = $2
-       ORDER BY es.active DESC, e.full_name`,
+       ORDER BY es.active DESC, e.full_name, es.start_date DESC`,
       [req.params.id, orgId]
     );
     res.json(r.rows);
@@ -218,6 +249,9 @@ router.get('/employee-schedules/november-2026-correction-preview', authenticate,
           AND es.active = true
           AND es.start_date BETWEEN DATE '2026-11-01' AND DATE '2026-11-30'
           AND es.start_date > GREATEST(DATE '2026-11-01', e.admission_date)
+          AND NOT EXISTS (
+            SELECT 1 FROM employee_schedules prev
+             WHERE prev.employee_id = es.employee_id AND prev.active = true AND prev.start_date < es.start_date)
         ORDER BY e.full_name`,
       [orgId]
     );
@@ -245,6 +279,9 @@ router.post('/employee-schedules/november-2026-correction', authenticate, async 
             AND es.active = true
             AND es.start_date BETWEEN DATE '2026-11-01' AND DATE '2026-11-30'
             AND es.start_date > GREATEST(DATE '2026-11-01', e.admission_date)
+          AND NOT EXISTS (
+            SELECT 1 FROM employee_schedules prev
+             WHERE prev.employee_id = es.employee_id AND prev.active = true AND prev.start_date < es.start_date)
        ),
        changed AS (
          UPDATE employee_schedules es
@@ -277,34 +314,90 @@ router.post('/employee-schedules/november-2026-correction', authenticate, async 
   }
 });
 
+// Quem estava na empresa na data e qual escala valia nela
+router.get('/employee-schedules/on-date', authenticate, async (req, res) => {
+  try {
+    await ensureTables();
+    const orgId = await getUserOrgId(req.userId);
+    const date = req.query.date || today();
+    if (!isDate(date)) return res.status(400).json({ error: 'Data inválida' });
+    const r = await query(
+      `SELECT e.id, e.full_name, e.position, cur.schedule_id, cur.schedule_name
+         FROM employees e
+         LEFT JOIN LATERAL (
+           SELECT es.schedule_id, ws.name AS schedule_name
+             FROM employee_schedules es JOIN work_schedules ws ON ws.id = es.schedule_id
+            WHERE es.employee_id = e.id AND es.organization_id = $1 AND es.active = true
+              AND es.start_date <= $2::date AND (es.end_date IS NULL OR es.end_date >= $2::date)
+            ORDER BY es.start_date DESC LIMIT 1
+         ) cur ON true
+        WHERE e.organization_id = $1
+          AND (COALESCE(e.status::text, '') IN ('ativo', 'active') OR e.termination_date >= $2::date)
+        ORDER BY e.full_name`,
+      [orgId, date]
+    );
+    res.json(r.rows);
+  } catch (err) { logError('rh.employee_schedules.on_date', err); res.status(500).json({ error: err.message }); }
+});
+
+// Aplica uma escala a várias pessoas entre duas datas (sem data final = em diante)
+router.post('/employee-schedules/period', authenticate, async (req, res) => {
+  try {
+    await ensureTables();
+    const orgId = await getUserOrgId(req.userId);
+    const { schedule_id, start_date, end_date = null, employee_ids } = req.body || {};
+    if (!isDate(start_date) || (end_date && !isDate(end_date))) return res.status(400).json({ error: 'Informe datas válidas' });
+    if (end_date && end_date < start_date) return res.status(400).json({ error: 'A data final não pode ser antes da inicial' });
+    if (!Array.isArray(employee_ids) || !employee_ids.length) return res.status(400).json({ error: 'Selecione os colaboradores' });
+    const sched = await query('SELECT id FROM work_schedules WHERE id=$1 AND organization_id=$2', [schedule_id, orgId]);
+    if (!sched.rows[0]) return res.status(404).json({ error: 'Escala não encontrada' });
+    const people = await query(
+      'SELECT id, full_name FROM employees WHERE organization_id=$1 AND id = ANY($2::uuid[]) ORDER BY full_name',
+      [orgId, employee_ids]
+    );
+    const closed = await closedEmployees(orgId, people.rows.map((p) => p.id), start_date, end_date);
+    const ids = people.rows.filter((p) => !closed.has(p.id)).map((p) => p.id);
+    if (ids.length) {
+      await assignPeriod({ orgId, employeeIds: ids, scheduleId: schedule_id, start: start_date, end: end_date || null, userId: req.userId });
+    }
+    res.json({ applied_count: ids.length, skipped_closed: people.rows.filter((p) => closed.has(p.id)).map((p) => p.full_name) });
+  } catch (err) { logError('rh.employee_schedules.period', err); res.status(500).json({ error: 'Erro ao aplicar a escala no período' }); }
+});
+
 router.post('/employee-schedules', authenticate, async (req, res) => {
   try {
     await ensureTables();
     const orgId = await getUserOrgId(req.userId);
     const b = req.body || {};
-    // Deactivate previous assignment
-    await query(
-      `UPDATE employee_schedules SET active=false, end_date=CURRENT_DATE
-       WHERE employee_id=$1 AND organization_id=$2 AND active=true`,
-      [b.employee_id, orgId]
-    );
-    const r = await query(
-      `INSERT INTO employee_schedules (organization_id, employee_id, schedule_id, pdv_id, start_date)
-       VALUES ($1,$2,$3,$4,COALESCE($5, CURRENT_DATE)) RETURNING *`,
-      [orgId, b.employee_id, b.schedule_id, b.pdv_id || null, b.start_date || null]
-    );
-    res.json(r.rows[0]);
+    const start = b.start_date || today();
+    if (!isDate(start)) return res.status(400).json({ error: 'Data de início inválida' });
+    const sched = await query('SELECT id FROM work_schedules WHERE id=$1 AND organization_id=$2', [b.schedule_id, orgId]);
+    if (!sched.rows[0]) return res.status(404).json({ error: 'Escala não encontrada' });
+    if ((await closedEmployees(orgId, [b.employee_id], start)).size) {
+      return res.status(409).json({ error: `O ponto deste colaborador está fechado em algum dia a partir de ${br(start)}. Reabra o período ou escolha uma data posterior.` });
+    }
+    const [row] = await assignPeriod({
+      orgId, employeeIds: [b.employee_id], scheduleId: b.schedule_id, pdvId: b.pdv_id || null, start, userId: req.userId,
+    });
+    if (!row) return res.status(404).json({ error: 'Colaborador não encontrado' });
+    // A jornada do cadastro calcula os dias sem escala. Só pode acompanhar a escala
+    // nova quando não há dia passado dependendo dela.
+    const sync = start <= today() && !(await hasUncoveredPast(orgId, b.employee_id, start));
+    res.json({ ...row, sync });
   } catch (err) { logError('rh.employee_schedules.create', err); res.status(500).json({ error: err.message }); }
 });
 
+// Encerra o vínculo: os dias já passados continuam com a escala que valia
 router.delete('/employee-schedules/:id', authenticate, async (req, res) => {
   try {
     await ensureTables();
     const orgId = await getUserOrgId(req.userId);
     await query(
-      `UPDATE employee_schedules SET active=false, end_date=CURRENT_DATE
-       WHERE id=$1 AND organization_id=$2`,
-      [req.params.id, orgId]
+      `UPDATE employee_schedules
+          SET active = (start_date < $3::date),
+              end_date = CASE WHEN start_date < $3::date THEN $3::date - 1 ELSE end_date END
+       WHERE id=$1 AND organization_id=$2 AND active=true AND (end_date IS NULL OR end_date >= $3::date)`,
+      [req.params.id, orgId, today()]
     );
     res.json({ success: true });
   } catch (err) { logError('rh.employee_schedules.delete', err); res.status(500).json({ error: err.message }); }

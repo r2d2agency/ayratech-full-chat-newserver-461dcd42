@@ -10,13 +10,14 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { Plus, Trash2, Pencil, Users, Calendar } from "lucide-react";
+import { Plus, Trash2, Pencil, Users, Calendar, CalendarRange, Copy } from "lucide-react";
 import {
   useSchedules, useSaveSchedule, useDeleteSchedule,
   useScheduleAssignments, useAssignSchedule, useRemoveAssignment,
   useNovemberScheduleCorrectionPreview, useCorrectNovemberSchedules,
 } from "@/hooks/use-rh-schedules";
 import { useEmployees } from "@/hooks/use-rh";
+import { SchedulePeriodDialog } from "@/components/rh/SchedulePeriodDialog";
 import { toast } from "sonner";
 
 const DAYS = [
@@ -34,11 +35,19 @@ const TYPE_PRESETS: Record<string, any> = {
 
 const EMPTY: any = { name: '', schedule_type: '5x2', ...TYPE_PRESETS['5x2'], tolerance_minutes: 10, break_minutes: 60, night_shift: false, active: true, notes: '' };
 
+const TIME_FIELDS = ['schedule_type', 'weekly_hours', 'daily_hours', 'break_minutes', 'entry_time', 'exit_time', 'break_start', 'break_end', 'workdays', 'dsr_day', 'tolerance_minutes', 'pattern'];
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+const br = (d?: string | null) => (d ? String(d).slice(0, 10).split('-').reverse().join('/') : '');
+const errorText = (e: unknown) => (e instanceof Error ? e.message : 'Não foi possível salvar');
+
 export default function RHEscalas() {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<any>({ ...EMPTY });
   const [assignOpen, setAssignOpen] = useState<any>(null);
-  const [assignEmp, setAssignEmp] = useState<string>('');
+  const [periodOpen, setPeriodOpen] = useState(false);
+  const [original, setOriginal] = useState<any>(null);
+  const [validity, setValidity] = useState<'date' | 'always'>('date');
+  const [validFrom, setValidFrom] = useState(today());
   const [novemberCorrectionOpen, setNovemberCorrectionOpen] = useState(false);
 
   const { data: schedules = [] } = useSchedules();
@@ -52,16 +61,21 @@ export default function RHEscalas() {
   const del = useDeleteSchedule();
   const correctNovember = useCorrectNovemberSchedules();
 
-  const openNew = () => { setForm({ ...EMPTY }); setOpen(true); };
-  const openEdit = (s: any) => {
-    setForm({
+  const openNew = () => { setForm({ ...EMPTY }); setOriginal(null); setOpen(true); };
+  const openEdit = (s: any, copy = false) => {
+    const loaded: any = {
       ...s,
       workdays: s.workdays || [1,2,3,4,5],
       entry_time: (s.entry_time || '08:00').slice(0,5),
       exit_time: (s.exit_time || '17:48').slice(0,5),
       break_start: (s.break_start || '12:00').slice(0,5),
       break_end: (s.break_end || '13:00').slice(0,5),
-    });
+    };
+    if (copy) { delete loaded.id; loaded.name = `${s.name} (cópia)`; loaded.active = true; }
+    setForm(loaded);
+    setOriginal(copy ? null : loaded);
+    setValidity('date');
+    setValidFrom(today());
     setOpen(true);
   };
 
@@ -76,9 +90,17 @@ export default function RHEscalas() {
     });
   };
 
+  // Só pergunta desde quando vale se os horários mudaram.
+  const timesChanged = Boolean(original && TIME_FIELDS.some((f) => JSON.stringify(form[f] ?? null) !== JSON.stringify(original[f] ?? null)));
+
   const submit = () => {
     if (!form.name) { toast.error('Nome obrigatório'); return; }
-    save.mutate(form, { onSuccess: () => { toast.success('Escala salva'); setOpen(false); } });
+    if (timesChanged && validity === 'date' && !validFrom) { toast.error('Informe a partir de quando vale'); return; }
+    const effective_from = timesChanged && validity === 'date' ? validFrom : undefined;
+    save.mutate({ ...form, effective_from }, {
+      onSuccess: () => { toast.success(effective_from ? `Escala salva, valendo a partir de ${br(effective_from)}` : 'Escala salva'); setOpen(false); },
+      onError: (e) => toast.error(errorText(e)),
+    });
   };
 
   return (
@@ -89,9 +111,12 @@ export default function RHEscalas() {
             <h1 className="text-2xl font-bold">Escalas de Trabalho</h1>
             <p className="text-sm text-muted-foreground">5x2, 6x1, 12x36 e escalas personalizadas com DSR e tolerância</p>
           </div>
-          <div className="flex gap-2">
+          <div className="flex gap-2 flex-wrap justify-end">
             <Button variant="outline" onClick={() => setNovemberCorrectionOpen(true)}>
               <Calendar className="h-4 w-4 mr-1" /> Corrigir novembro/2026
+            </Button>
+            <Button variant="outline" onClick={() => setPeriodOpen(true)}>
+              <CalendarRange className="h-4 w-4 mr-1" /> Aplicar por período
             </Button>
             <Button onClick={openNew}><Plus className="h-4 w-4 mr-1" /> Nova Escala</Button>
           </div>
@@ -129,7 +154,8 @@ export default function RHEscalas() {
                     </TableCell>
                     <TableCell>{s.active ? <Badge>Ativa</Badge> : <Badge variant="secondary">Inativa</Badge>}</TableCell>
                     <TableCell className="text-right">
-                      <Button variant="ghost" size="icon" onClick={() => openEdit(s)}><Pencil className="h-4 w-4" /></Button>
+                      <Button variant="ghost" size="icon" title="Editar" onClick={() => openEdit(s)}><Pencil className="h-4 w-4" /></Button>
+                      <Button variant="ghost" size="icon" title="Duplicar" onClick={() => openEdit(s, true)}><Copy className="h-4 w-4" /></Button>
                       <Button variant="ghost" size="icon" onClick={() => { if (confirm('Excluir escala?')) del.mutate(s.id); }}><Trash2 className="h-4 w-4" /></Button>
                     </TableCell>
                   </TableRow>
@@ -139,6 +165,8 @@ export default function RHEscalas() {
             </Table>
           </CardContent>
         </Card>
+
+        <SchedulePeriodDialog open={periodOpen} onOpenChange={setPeriodOpen} schedules={schedules} />
 
         <Dialog open={novemberCorrectionOpen} onOpenChange={setNovemberCorrectionOpen}>
           <DialogContent>
@@ -334,6 +362,25 @@ export default function RHEscalas() {
                 <Label>Observações</Label>
                 <Textarea value={form.notes || ''} onChange={e => setForm({ ...form, notes: e.target.value })} />
               </div>
+              {timesChanged && (
+                <div className="col-span-2 rounded border border-primary/40 bg-primary/5 p-3 space-y-2">
+                  <Label>Desde quando o novo horário vale?</Label>
+                  <label className="flex items-center gap-2 text-sm flex-wrap">
+                    <input type="radio" name="validity" checked={validity === 'date'} onChange={() => setValidity('date')} />
+                    A partir de
+                    <Input type="date" aria-label="Vale a partir de" className="w-40" value={validFrom} disabled={validity !== 'date'} onChange={e => setValidFrom(e.target.value)} />
+                  </label>
+                  <label className="flex items-center gap-2 text-sm">
+                    <input type="radio" name="validity" checked={validity === 'always'} onChange={() => setValidity('always')} />
+                    Em todos os dias, inclusive os que já passaram
+                  </label>
+                  <p className="text-xs text-muted-foreground">
+                    {validity === 'date'
+                      ? 'Os dias anteriores continuam com o horário antigo, guardado em uma cópia desta escala.'
+                      : 'O ponto dos dias passados será recalculado. Use só para corrigir uma escala cadastrada errada.'}
+                  </p>
+                </div>
+              )}
             </div>
             <DialogFooter className="px-6 pb-6 pt-3 border-t">
               <Button variant="outline" onClick={() => setOpen(false)}>Cancelar</Button>
@@ -356,14 +403,17 @@ export default function RHEscalas() {
 
 function AssignmentPanel({ schedule, employees }: any) {
   const [empId, setEmpId] = useState('');
+  const [start, setStart] = useState(today());
   const { data: assignments = [] } = useScheduleAssignments(schedule.id);
   const assign = useAssignSchedule();
   const remove = useRemoveAssignment();
 
   const addOne = () => {
-    if (!empId) return;
-    assign.mutate({ employee_id: empId, schedule_id: schedule.id },
-      { onSuccess: () => { toast.success('Colaborador atribuído'); setEmpId(''); } });
+    if (!empId || !start) return;
+    assign.mutate({ employee_id: empId, schedule_id: schedule.id, start_date: start }, {
+      onSuccess: () => { toast.success(`Colaborador atribuído a partir de ${br(start)}`); setEmpId(''); },
+      onError: (e) => toast.error(errorText(e)),
+    });
   };
 
   return (
@@ -375,24 +425,28 @@ function AssignmentPanel({ schedule, employees }: any) {
             {employees.map((e: any) => <SelectItem key={e.id} value={e.id}>{e.full_name}</SelectItem>)}
           </SelectContent>
         </Select>
-        <Button onClick={addOne} disabled={!empId || assign.isPending}>Atribuir</Button>
+        <Input type="date" aria-label="A partir de" className="w-40 shrink-0" value={start} onChange={e => setStart(e.target.value)} />
+        <Button onClick={addOne} disabled={!empId || !start || assign.isPending}>Atribuir</Button>
       </div>
       <Table>
         <TableHeader>
-          <TableRow><TableHead>Nome</TableHead><TableHead>Desde</TableHead><TableHead>Status</TableHead><TableHead></TableHead></TableRow>
+          <TableRow><TableHead>Nome</TableHead><TableHead>De</TableHead><TableHead>Até</TableHead><TableHead>Status</TableHead><TableHead></TableHead></TableRow>
         </TableHeader>
         <TableBody>
           {assignments.map((a: any) => (
             <TableRow key={a.id}>
               <TableCell>{a.full_name}</TableCell>
-              <TableCell className="text-xs">{a.start_date}</TableCell>
-              <TableCell>{a.active ? <Badge>Ativa</Badge> : <Badge variant="secondary">Encerrada</Badge>}</TableCell>
+              <TableCell className="text-xs">{br(a.start_date)}</TableCell>
+              <TableCell className="text-xs">{br(a.end_date) || 'em diante'}</TableCell>
+              <TableCell>{!a.active ? <Badge variant="outline">Substituída</Badge>
+                : a.end_date && a.end_date < today() ? <Badge variant="secondary">Encerrada</Badge>
+                : a.start_date > today() ? <Badge variant="outline">Começa depois</Badge> : <Badge>Ativa</Badge>}</TableCell>
               <TableCell className="text-right">
-                {a.active && <Button variant="ghost" size="icon" onClick={() => remove.mutate(a.id)}><Trash2 className="h-4 w-4" /></Button>}
+                {a.active && !(a.end_date && a.end_date < today()) && <Button variant="ghost" size="icon" onClick={() => remove.mutate(a.id)}><Trash2 className="h-4 w-4" /></Button>}
               </TableCell>
             </TableRow>
           ))}
-          {!assignments.length && <TableRow><TableCell colSpan={4} className="text-center text-muted-foreground py-4">Nenhum colaborador</TableCell></TableRow>}
+          {!assignments.length && <TableRow><TableCell colSpan={5} className="text-center text-muted-foreground py-4">Nenhum colaborador</TableCell></TableRow>}
         </TableBody>
       </Table>
     </div>

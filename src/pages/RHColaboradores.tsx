@@ -311,7 +311,11 @@ export default function RHColaboradores() {
   const { data: currentSchedule } = useEmployeeSchedule(editId || undefined);
   const assignScheduleMut = useAssignSchedule();
   const [scheduleId, setScheduleId] = useState<string>("");
-  useEffect(() => { setScheduleId(currentSchedule?.schedule_id || ""); }, [currentSchedule?.schedule_id, editId]);
+  const [scheduleStart, setScheduleStart] = useState<string>("");
+  // Primeira escala vale desde a admissão; troca de escala, a partir de hoje.
+  const scheduleFrom = scheduleStart || (!currentSchedule && form.admission_date)
+    || new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
+  useEffect(() => { setScheduleId(currentSchedule?.schedule_id || ""); setScheduleStart(""); }, [currentSchedule?.schedule_id, editId]);
   const createMut = useCreateEmployee();
   const queryClient = useQueryClient();
   const updateMut = useUpdateEmployee();
@@ -922,15 +926,20 @@ export default function RHColaboradores() {
                             </SelectContent>
                           </Select>
                         </div>
+                        <div>
+                          <Label className="text-xs" htmlFor="schedule-start">A partir de</Label>
+                          <Input id="schedule-start" type="date" className="w-40" value={scheduleFrom} onChange={e => setScheduleStart(e.target.value)} />
+                        </div>
                         <Button
                           type="button"
                           size="sm"
-                          disabled={!editId || !scheduleId || scheduleId === "__none__" || scheduleId === currentSchedule?.schedule_id || assignScheduleMut.isPending}
+                          disabled={!editId || !scheduleId || scheduleId === "__none__" || (scheduleId === currentSchedule?.schedule_id && !scheduleStart) || assignScheduleMut.isPending}
                           onClick={async () => {
                             if (!editId) return;
                             try {
-                              await assignScheduleMut.mutateAsync({ employee_id: editId, schedule_id: scheduleId });
-                              const updatedEmployee = await syncScheduleMut.mutateAsync({ id: editId, schedule_id: scheduleId });
+                              const linked = await assignScheduleMut.mutateAsync({ employee_id: editId, schedule_id: scheduleId, start_date: scheduleFrom });
+                              // Sem sync, dias antigos ainda dependem da jornada do cadastro.
+                              const updatedEmployee = linked?.sync === false ? null : await syncScheduleMut.mutateAsync({ id: editId, schedule_id: scheduleId });
 
                               if (updatedEmployee && updatedEmployee.work_schedule) {
                                 setForm((p: any) => ({
@@ -939,9 +948,9 @@ export default function RHColaboradores() {
                                 }));
                               }
 
-                              toast({ title: "Escala vinculada e jornada sincronizada!" });
+                              toast({ title: `Escala vinculada a partir de ${scheduleFrom.split("-").reverse().join("/")}` });
                             } catch (err) {
-                              toast({ title: "Erro ao vincular e sincronizar", variant: "destructive" });
+                              toast({ title: "Não foi possível vincular a escala", description: err instanceof Error ? err.message : undefined, variant: "destructive" });
                             }
                           }}
                         >
@@ -950,8 +959,17 @@ export default function RHColaboradores() {
                       </div>
                       {currentSchedule && (
                         <p className="text-xs text-muted-foreground">
-                          Atual: <b>{currentSchedule.schedule_name}</b> — desde {String(currentSchedule.start_date || '').slice(0,10)}
+                          Atual: <b>{currentSchedule.schedule_name}</b> — desde {String(currentSchedule.start_date || '').slice(0,10).split('-').reverse().join('/')}
                         </p>
+                      )}
+                      {currentSchedule?.history?.length > 1 && (
+                        <ul className="text-xs text-muted-foreground space-y-0.5">
+                          {currentSchedule.history.map((h: any) => (
+                            <li key={h.id}>
+                              {h.start_date.split('-').reverse().join('/')} {h.end_date ? `até ${h.end_date.split('-').reverse().join('/')}` : 'em diante'}: {h.schedule_name}
+                            </li>
+                          ))}
+                        </ul>
                       )}
                       {!editId && <p className="text-xs text-amber-600">Salve o colaborador antes de vincular uma escala.</p>}
                     </div>

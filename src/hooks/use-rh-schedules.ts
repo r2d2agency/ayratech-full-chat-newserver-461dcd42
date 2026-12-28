@@ -1,6 +1,30 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 
+// A escala muda o cálculo do ponto: as telas do RH precisam reler os dados. A lista
+// de colaboradores fica de fora para não mexer no cadastro aberto.
+const refreshRh = (qc: ReturnType<typeof useQueryClient>) =>
+  qc.invalidateQueries({ predicate: (q) => String(q.queryKey[0]).startsWith('rh-') && q.queryKey[0] !== 'rh-employees' });
+
+export interface PersonSchedule {
+  id: string; full_name: string; position: string | null; schedule_id: string | null; schedule_name: string | null;
+}
+export function useSchedulesOnDate(date: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ['rh-schedules-on-date', date],
+    queryFn: () => api<PersonSchedule[]>(`/api/rh/employee-schedules/on-date?date=${date}`),
+    enabled: enabled && !!date,
+  });
+}
+export function useApplySchedulePeriod() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { schedule_id: string; start_date: string; end_date: string | null; employee_ids: string[] }) =>
+      api<{ applied_count: number; skipped_closed: string[] }>('/api/rh/employee-schedules/period', { method: 'POST', body }),
+    onSuccess: () => refreshRh(qc),
+  });
+}
+
 export function useSchedules() {
   return useQuery({ queryKey: ['rh-schedules'], queryFn: () => api<any[]>('/api/rh/schedules') });
 }
@@ -10,7 +34,7 @@ export function useSaveSchedule() {
     mutationFn: ({ id, ...body }: any) =>
       id ? api(`/api/rh/schedules/${id}`, { method: 'PUT', body })
          : api('/api/rh/schedules', { method: 'POST', body }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['rh-schedules'] }),
+    onSuccess: () => refreshRh(qc),
   });
 }
 export function useDeleteSchedule() {
@@ -30,23 +54,15 @@ export function useScheduleAssignments(scheduleId?: string) {
 export function useAssignSchedule() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: any) => api('/api/rh/employee-schedules', { method: 'POST', body }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['rh-schedule-assignments'] });
-      qc.invalidateQueries({ queryKey: ['rh-employee-schedule'] });
-    },
+    mutationFn: (body: any) => api<any>('/api/rh/employee-schedules', { method: 'POST', body }),
+    onSuccess: () => refreshRh(qc),
   });
 }
 export function useRemoveAssignment() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api(`/api/rh/employee-schedules/${id}`, { method: 'DELETE' }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['rh-schedule-assignments'] });
-      // A remoção altera a escala exibida no cadastro do colaborador.
-      // Invalide o prefixo para atualizar qualquer funcionário aberto no momento.
-      qc.invalidateQueries({ queryKey: ['rh-employee-schedule'] });
-    },
+    onSuccess: () => refreshRh(qc),
   });
 }
 
