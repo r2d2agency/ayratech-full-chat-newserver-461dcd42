@@ -737,9 +737,11 @@ function useOfflineSyncState() {
           continue;
         }
 
-        await api(resolvedUrl, {
+        const isPunch = call.url.endsWith('/api/promotor/punch');
+        const result = await api<any>(resolvedUrl, {
           method: call.method as any,
-          body,
+          // O relógio do aparelho agora: o servidor desconta a diferença da batida.
+          body: isPunch && body && typeof body === 'object' ? { ...body, device_now: new Date().toISOString() } : body,
           // Um 401 de item antigo não pode derrubar a sessão atual.
           auth: false,
           headers: { ...resolvedHeaders, ...(call.idempotencyKey ? { 'X-Idempotency-Key': call.idempotencyKey } : {}) },
@@ -754,6 +756,15 @@ function useOfflineSyncState() {
           // de rede segurava a sincronização inteira até reabrir o app.
           timeoutMs: QUEUE_CALL_TIMEOUT_MS,
         });
+
+        if (isPunch && result?.clock_drift_minutes) {
+          const minutes = Math.abs(result.clock_drift_minutes);
+          const { toast } = await import('sonner');
+          toast.warning('Acerte a hora do celular', {
+            description: `O relógio está ${minutes} min ${result.clock_drift_minutes > 0 ? 'adiantado' : 'atrasado'}. O ponto foi registrado com a hora certa. Ative a data e hora automáticas do aparelho.`,
+            duration: 15000,
+          });
+        }
 
         // Guarda a hora da entrega antes de sair da fila: até a tela baixar a
         // rota de novo, é isto que mostra que a foto já foi tirada.
@@ -1020,7 +1031,11 @@ function useOfflineSyncState() {
         );
         if (terminal && call.url.endsWith('/api/promotor/punch')) {
           const { toast } = await import('sonner');
-          toast.error('Ponto offline recusado', { description: `${err.message} Procure o RH para ajuste.`, duration: 15000 });
+          const sent: any = typeof call.body === 'object' && call.body ? call.body : {};
+          const label = ({ entrada: 'Entrada', saida_intervalo: 'Saída intervalo', retorno_intervalo: 'Retorno intervalo', saida: 'Saída' } as Record<string, string>)[sent.punch_type] || 'Ponto';
+          const at = new Date(sent.offline_local_time || NaN);
+          const when = Number.isNaN(at.getTime()) ? '' : ` de ${at.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}`;
+          toast.error('Ponto offline recusado', { description: `${label}${when}: ${err.message} Procure o RH para ajuste.`, duration: 15000 });
         }
         logger.error('[OfflineSync] Erro na chamada API', { id: call.id, error: err.message, url: call.url, attempts, terminal });
         await db.pending_api_calls.update(call.id!, {

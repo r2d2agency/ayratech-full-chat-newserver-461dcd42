@@ -4,7 +4,7 @@ import { classifyFailure, findBlockingCall, isTerminalCall, TERMINAL_MARKER, upl
 import { applyActionsToHome, rollHomeToDate } from '../src/lib/offline-overlay.ts';
 import { currentPromotorId, isPromotorTokenExpired, shouldRenewPromotorToken, tokenForQueuedItem } from '../src/lib/promotor-session.ts';
 // @ts-ignore módulo JS do backend
-import { resolveOfflineInstant } from '../backend/src/lib/offline-instant.js';
+import { resolveOfflineInstant, resolvePunchInstant } from '../backend/src/lib/offline-instant.js';
 
 const R = '/api/merch/promotor/routes/r1';
 const jwt = (c: object) => `h.${Buffer.from(JSON.stringify(c)).toString('base64url')}.s`;
@@ -83,6 +83,25 @@ test('hora offline: aceita a real, recusa futuro e muito antigo', () => {
   assert.equal(resolveOfflineInstant('2026-12-02T19:00:00Z', now), null);
   assert.equal(resolveOfflineInstant('2026-11-20T11:00:00Z', now), null);
   assert.equal(resolveOfflineInstant(undefined, now), null);
+});
+
+test('ponto com o relógio do celular errado vale a hora real', () => {
+  const now = new Date('2026-12-29T17:00:00Z');
+  const at = (raw: any, device?: any) => resolvePunchInstant(raw, device, now);
+  // relógio certo
+  assert.equal(at('2026-12-29T16:00:00Z', '2026-12-29T17:00:20Z').at.toISOString(), '2026-12-29T16:00:00.000Z');
+  // 7 min adiantado, enviado na hora
+  assert.deepEqual(at('2026-12-29T17:07:00Z', '2026-12-29T17:07:05Z'), { at: new Date('2026-12-29T16:59:55Z'), driftMinutes: 7 });
+  // 2 h adiantado, batido 1 h antes de sincronizar
+  assert.equal(at('2026-12-29T18:00:00Z', '2026-12-29T19:00:00Z').at.toISOString(), '2026-12-29T16:00:00.000Z');
+  // atrasado 30 min
+  assert.deepEqual(at('2026-12-29T16:20:00Z', '2026-12-29T16:30:00Z'), { at: new Date('2026-12-29T16:50:00Z'), driftMinutes: -30 });
+  // aplicativo antigo: até 15 min vale a chegada, acima recusa
+  assert.equal(at('2026-12-29T17:07:00Z').at.getTime(), now.getTime());
+  assert.equal(at('2026-12-29T18:00:00Z').at, null);
+  // mais de 7 dias e hora inválida continuam recusados
+  assert.equal(at('2026-12-20T16:00:00Z', '2026-12-29T17:00:00Z').at, null);
+  assert.equal(at('xx', '2026-12-29T17:00:00Z').at, null);
 });
 
 test('checkout da loja espera todas as marcas, mesmo com uma em nova tentativa', () => {

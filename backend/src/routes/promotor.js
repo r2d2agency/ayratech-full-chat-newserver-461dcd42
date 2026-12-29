@@ -15,7 +15,7 @@ import { ensureExtraManagersColumn, managedBy } from '../lib/employee-managers.j
 import { resolvePunchJornada } from '../lib/punch-schedule.js';
 import { routeSlotKey, describeRouteWindow, computeRouteWindow, instantToSaoPauloMinutes, normalizeTimeToHHMM, NO_SLOT } from '../lib/route-time-window.js';
 import { readCheckinWindowConfig } from '../lib/checkin-window-config.js';
-import { resolveOfflineInstant } from '../lib/offline-instant.js';
+import { resolvePunchInstant, saoPauloDateStr } from '../lib/offline-instant.js';
 import { canWorkRoute, ensureRouteExecutorColumn, routeExecutor, workedOnRoute } from '../lib/route-executor.js';
 import { once } from '../lib/once.js';
 import { isBlankSignature } from '../lib/signature-image.js';
@@ -796,25 +796,44 @@ router.post('/punch', authenticatePromotor, async (req, res) => {
       if (typeof raw !== 'string' || !raw.trim().startsWith('{')) return null;
       try { return JSON.parse(raw); } catch { return null; }
     };
-    const { punch_type, latitude, longitude, accuracy_meters, pdv_id, is_offline, offline_local_time, justification, local_id, facial_verified } = req.body;
+    const { punch_type, latitude, longitude, accuracy_meters, pdv_id, is_offline, offline_local_time, justification, local_id, facial_verified, device_now } = req.body;
 
     // Ponto batido sem internet: jornada, intervalo e registro usam a hora da
     // batida, não a da sincronização. Hora inválida é recusada (nunca trocada
     // pela atual), porque gravaria uma jornada falsa no cartão.
-    const offlineAt = is_offline && offline_local_time ? resolveOfflineInstant(offline_local_time) : null;
-    if (is_offline && offline_local_time && !offlineAt) {
+    const resolved = is_offline && offline_local_time
+      ? resolvePunchInstant(offline_local_time, device_now, new Date(arrivedAt))
+      : null;
+    const offlineAt = resolved?.at || null;
+    if (resolved && !offlineAt) {
+      const claimed = new Date(offline_local_time);
+      const readable = Number.isNaN(claimed.getTime()) ? null
+        : claimed.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' });
+      const ahead = readable && claimed.getTime() > arrivedAt;
+      // Deixa o ponto recusado visível para o RH: sem isso só o promotor sabia.
+      await query(
+        `INSERT INTO time_alerts (organization_id, employee_id, alert_type, alert_date, description)
+         SELECT $1, $2, 'ponto_recusado', $3, $4
+          WHERE NOT EXISTS (SELECT 1 FROM time_alerts WHERE employee_id = $2 AND alert_type = 'ponto_recusado' AND alert_date = $3 AND description = $4)`,
+        [req.organizationId, req.employeeId, saoPauloDateStr(new Date(arrivedAt)),
+          `Ponto offline recusado (${String(punch_type || '').replace(/_/g, ' ')}, hora do celular: ${readable || 'inválida'}). ${ahead ? 'Relógio do celular adiantado.' : 'Batida com mais de 7 dias ou hora inválida.'}`]
+      ).catch((e) => logError('promotor.punch.refused-alert', e));
       return res.status(422).json({
-        error: 'Ponto offline com data inválida ou com mais de 7 dias. Solicite o ajuste ao RH.',
-        code: 'OFFLINE_PUNCH_INVALID_TIME',
+        error: ahead
+          ? 'A hora do celular está adiantada. Ative a data e hora automáticas do aparelho.'
+          : 'Ponto offline com data inválida ou com mais de 7 dias.',
+        code: ahead ? 'DEVICE_CLOCK_AHEAD' : 'OFFLINE_PUNCH_INVALID_TIME',
       });
     }
     if (offlineAt) {
-      // Reenvio da mesma batida (a resposta anterior se perdeu na rede).
+      // Reenvio da mesma batida (a resposta anterior se perdeu na rede). A hora
+      // do aparelho identifica a batida mesmo se a hora corrigida variar.
       const same = await query(
         `SELECT * FROM time_punches WHERE employee_id = $1 AND punch_type = $2
-           AND punched_at BETWEEN $3::timestamptz - INTERVAL '2 minutes' AND $3::timestamptz + INTERVAL '2 minutes'
+           AND (punched_at BETWEEN $3::timestamptz - INTERVAL '2 minutes' AND $3::timestamptz + INTERVAL '2 minutes'
+                OR offline_local_time = $4::timestamptz)
          LIMIT 1`,
-        [req.employeeId, punch_type, offlineAt]
+        [req.employeeId, punch_type, offlineAt, offline_local_time]
       );
       if (same.rows.length) return res.json({ ...same.rows[0], duplicate: true });
     }
@@ -1355,6 +1374,7 @@ router.post('/punch', authenticatePromotor, async (req, res) => {
     res.json({
       ...saved,
       ...(duplicate ? { duplicate: true } : {}),
+      ...(resolved?.driftMinutes ? { clock_drift_minutes: resolved.driftMinutes } : {}),
       is_late: lateMinutes > 0,
       late_minutes: lateMinutes,
       schedule: { start: scheduleStart, end: scheduleEnd },

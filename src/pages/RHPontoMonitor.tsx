@@ -142,7 +142,7 @@ export default function RHPontoMonitor() {
                   {alerts.map((a: any) => (
                     <TableRow key={a.id}>
                       <TableCell>{a.full_name}</TableCell>
-                      <TableCell><Badge variant="destructive">{a.alert_type}</Badge></TableCell>
+                      <TableCell><Badge variant="destructive">{a.alert_type === 'ponto_recusado' ? 'Ponto recusado' : a.alert_type}</Badge></TableCell>
                       <TableCell className="text-sm">{a.description}</TableCell>
                     </TableRow>
                   ))}
