@@ -605,6 +605,22 @@ export function useCreateMedicalCertificate() {
   });
 }
 
+export function useUpdateMedicalCertificate() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...data }: any) => api<any>(`/api/rh/medical-certificates/${id}`, { method: 'PUT', body: data }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['rh-medical-certs'] }); qc.invalidateQueries({ queryKey: ['rh-medical-history'] }); qc.invalidateQueries({ queryKey: ['rh-dashboard'] }); qc.invalidateQueries({ queryKey: ['rh-cartao-ponto'] }); qc.invalidateQueries({ queryKey: ['rh-time-records'] }); },
+  });
+}
+
+export function useMedicalCertificateHistory(id?: string) {
+  return useQuery({
+    queryKey: ['rh-medical-history', id],
+    queryFn: () => api<any[]>(`/api/rh/medical-certificates/${id}/history`),
+    enabled: !!id,
+  });
+}
+
 export function useValidateMedicalCertificate() {
   const qc = useQueryClient();
   return useMutation({

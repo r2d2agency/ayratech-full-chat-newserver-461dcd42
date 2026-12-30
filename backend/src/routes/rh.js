@@ -20,6 +20,7 @@ import {
 import { resolveDaySchedule } from '../lib/work-schedule.js';
 import { vacationStatusFor } from '../lib/vacation-status.js';
 import { medicalDay } from '../lib/medical-day.js';
+import { registerMedicalEdit } from '../lib/medical-edit.js';
 import { closureRange, isClosedOn, planClosure } from '../lib/period-closure.js';
 import { listAppDevices } from '../lib/app-devices.js';
 import { employersInPeriod } from '../lib/rh-companies.js';
@@ -3290,6 +3291,9 @@ router.put('/medical-certificates/:id/validate', async (req, res) => {
     res.json(cert);
   } catch (err) { logError('rh.medical.validate', err); res.status(500).json({ error: 'Erro' }); }
 });
+
+// Correção de atestado já lançado e o histórico do que mudou
+registerMedicalEdit(router);
 
 // ===== EMPLOYEE DOCUMENTS =====
 router.get('/documents', async (req, res) => {
