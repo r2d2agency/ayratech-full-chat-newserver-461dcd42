@@ -16,6 +16,8 @@ import {
   classifyDay,
   dayBalance,
   accumulate,
+  punchTypeAt,
+  withDayTypes,
 } from '../lib/time-calc.js';
 import { resolveDaySchedule } from '../lib/work-schedule.js';
 import { vacationStatusFor } from '../lib/vacation-status.js';
@@ -1264,7 +1266,7 @@ router.get('/consolidated-timesheet', async (req, res) => {
     // Uses the same shared module as the Cartão de Ponto (lib/time-calc.js), so
     // the two screens can never disagree about a day's total.
     const rows = result.rows.map(row => {
-      const punches = Array.isArray(row.punches) ? row.punches : [];
+      const punches = withDayTypes(Array.isArray(row.punches) ? row.punches : []);
       // record_date is a DATE column: it arrives as a JS Date at UTC midnight,
       // so getUTCDay() is the civil weekday with no timezone shift involved.
       const civil = row.record_date instanceof Date
@@ -1305,6 +1307,7 @@ router.get('/consolidated-timesheet', async (req, res) => {
 
       return {
         ...row,
+        punches,
         daily_hours: row.daily_hours != null && windowMinutes != null ? windowMinutes / 60 : row.daily_hours,
         total_minutes: total_minutes,
         formatted_hours: formatHHMM(total_minutes),
@@ -1403,16 +1406,6 @@ function referenceMonthOf(date) {
   return String(date).slice(0, 7);
 }
 
-// The last-index rule wins over parity: on a 4-punch day index 3 is both the
-// last element and an odd index, and we want it typed 'saida', not
-// 'saida_intervalo'.
-function punchTypeForIndex(index, total) {
-  if (index === 0) return 'entrada';
-  if (index === total - 1) return 'saida';
-  if (index % 2 === 1) return 'saida_intervalo';
-  return 'retorno_intervalo';
-}
-
 // As datas saem do banco como texto: o driver entrega DATE como objeto Date, e
 // comparar isso com 'YYYY-MM-DD' fazia o fechamento parcial valer o mês inteiro.
 const CLOSURE_COLUMNS = `reference_month, closed, to_char(closed_from, 'YYYY-MM-DD') AS closed_from,
@@ -1431,7 +1424,7 @@ async function isPeriodClosed(orgId, employeeId, date) {
 // depends on JavaScript date arithmetic.
 function buildCartaoDay(row, { employee, organizationSchedule, tolerance, closure }) {
   const date = toCharLocal(row.date) || String(row.date || '').slice(0, 10);
-  const punches = Array.isArray(row.punches) ? row.punches : [];
+  const punches = withDayTypes(Array.isArray(row.punches) ? row.punches : []);
   const isoDow = row.iso_dow || isoDowOf(row.date);
   const dayClosed = isClosedOn(closure, date);
 
@@ -1968,7 +1961,9 @@ router.put('/ponto/cartao', async (req, res) => {
   }
   const cleaned = list
     .map((t) => (t == null ? '' : String(t).trim()))
-    .filter((t) => t !== '');
+    .filter((t) => t !== '')
+    // O tipo de cada batida vem da posição: fora de ordem, trocava os tipos.
+    .sort((a, b) => a.padStart(5, '0').localeCompare(b.padStart(5, '0')));
   for (const t of cleaned) {
     if (!CARTAO_TIME_RE.test(t)) {
       return res.status(400).json({ error: `Horário inválido: "${t}". Use HH:MM.` });
@@ -2027,7 +2022,7 @@ router.put('/ponto/cartao', async (req, res) => {
             sync_status, justification, manual_adjustment, adjustment_reason, adjusted_by, adjusted_at)
          VALUES ($1, $2, $3, (($4::date + $5::time) AT TIME ZONE 'America/Sao_Paulo'), 'manual', $6,
                  'synced', $7, true, $7, $6, NOW())`,
-        [orgId, employee_id, punchTypeForIndex(i, cleaned.length), date, cleaned[i], req.userId, String(reason).trim()]
+        [orgId, employee_id, punchTypeAt(cleaned, i), date, cleaned[i], req.userId, String(reason).trim()]
       );
     }
 

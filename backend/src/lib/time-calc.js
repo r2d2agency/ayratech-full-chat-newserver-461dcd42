@@ -82,6 +82,44 @@ function applyBreak(span, breakMinutes) {
   return Math.max(0, span - Math.min(b, span));
 }
 
+const DAY_ORDER = ['entrada', 'saida_intervalo', 'retorno_intervalo', 'saida'];
+// Intervalo plausível entre a 2ª e a 3ª batida, e o mínimo do último período.
+const MIN_GAP_MINUTES = 15;
+const MAX_BREAK_MINUTES = 120;
+
+/**
+ * Tipo da batida na posição `index` de um dia digitado pelo RH ('HH:MM' em ordem).
+ * A última é a saída, menos quando o dia tem três e a terceira vem logo depois
+ * da segunda: é a volta do intervalo de um dia em andamento. Como "saída", ela
+ * encerrava o dia, e a saída de verdade, batida depois no app, ficava de fora.
+ */
+export function punchTypeAt(times, index) {
+  if (index === 0) return 'entrada';
+  if (index === times.length - 1) {
+    const pause = times.length === 3 ? parseHHMMToMinutes(times[2]) - parseHHMMToMinutes(times[1]) : null;
+    return pause != null && pause <= MAX_BREAK_MINUTES ? 'retorno_intervalo' : 'saida';
+  }
+  return index % 2 === 1 ? 'saida_intervalo' : 'retorno_intervalo';
+}
+
+/**
+ * Dia com as quatro batidas e um tipo trocado (ex.: o RH lançou o retorno como
+ * "saída"). O horário mostra o que aconteceu: entrada, intervalo, retorno e
+ * saída. Pelo tipo, a tarde inteira sumia da conta. Devolve as batidas com o
+ * tipo certo, sem mexer no que está gravado. Quando os tipos já estão certos ou
+ * o desenho do dia não deixa claro (batida repetida, retorno esquecido),
+ * devolve a própria lista. Espera as batidas em ordem de horário.
+ */
+export function withDayTypes(list) {
+  if (list.length !== 4 || list.every((p, i) => p?.punch_type === DAY_ORDER[i])) return list;
+  if (list[0]?.punch_type !== 'entrada' || list.slice(1).some((p) => p?.punch_type === 'entrada')) return list;
+  const [a, b, c, d] = list.map(punchMinutes);
+  if ([a, b, c, d].some((m) => m == null)) return list;
+  const pause = c - b;
+  if (b - a < MIN_GAP_MINUTES || d - c < MIN_GAP_MINUTES || pause < MIN_GAP_MINUTES || pause > MAX_BREAK_MINUTES) return list;
+  return list.map((p, i) => ({ ...p, punch_type: DAY_ORDER[i] }));
+}
+
 /**
  * Minutes actually worked on a single day.
  *
@@ -96,9 +134,9 @@ function applyBreak(span, breakMinutes) {
  * the day reads as jornada bruta, which overstates it by the length of lunch.
  */
 export function workedMinutes(punches, { tolerance = 0, expectedEntry = null, expectedExit = null, breakMinutes = null } = {}) {
-  const list = (punches || []).slice().sort(
+  const list = withDayTypes((punches || []).slice().sort(
     (a, b) => new Date(a.punched_at || 0) - new Date(b.punched_at || 0)
-  );
+  ));
   if (list.length < 2) return 0;
 
   const entrada = byType(list, 'entrada');
