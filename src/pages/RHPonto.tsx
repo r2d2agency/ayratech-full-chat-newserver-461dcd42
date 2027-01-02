@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
+import { DAY_PUNCH_TYPES, suggestPunchTypes } from "@/lib/punch-types";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
@@ -239,9 +240,21 @@ export default function RHPonto() {
   const [selectedCloseEmployeeIds, setSelectedCloseEmployeeIds] = useState<string[]>([]);
   const [cartaoDialogOpen, setCartaoDialogOpen] = useState(false);
   const [cartaoAuditDate, setCartaoAuditDate] = useState<string | null>(null);
-  const [cartaoForm, setCartaoForm] = useState<{ date: string; times: string[]; reason: string; locked: boolean }>(
-    { date: "", times: [], reason: "", locked: false },
+  const [cartaoForm, setCartaoForm] = useState<{ date: string; times: string[]; types: string[]; reason: string; locked: boolean }>(
+    { date: "", times: [], types: [], reason: "", locked: false },
   );
+  // types: o que estava gravado ou o RH escolheu; vazio segue a sugestão pelo horário.
+  const cartaoTypes = useMemo(() => {
+    const suggested = suggestPunchTypes(cartaoForm.times);
+    return cartaoForm.times.map((_, i) => cartaoForm.types[i] || suggested[i]);
+  }, [cartaoForm.times, cartaoForm.types]);
+  // Tipos escolhidos à mão pelo RH nesta edição: não voltam para a sugestão.
+  const [cartaoChosen, setCartaoChosen] = useState<boolean[]>([]);
+  // Mudou horário ou quantidade de batidas: o tipo gravado pode não servir mais.
+  const editCartaoTimes = (times: string[], chosen = cartaoChosen, types = cartaoForm.types) => {
+    setCartaoChosen(chosen);
+    setCartaoForm((f) => ({ ...f, times, types: times.map((_, i) => (chosen[i] ? types[i] : '')) }));
+  };
   // Mesmos presets da barra global. getPeriodDates ancla tudo em nowSaoPaulo(),
   // entao 'Mês Anterior' fecha no ultimo dia do mes anterior de verdade -- foi
   // o erro que o consolidado teve antes (virava dia 29). Precisa ficar acima
@@ -292,16 +305,19 @@ export default function RHPonto() {
       times: day.punches.length
         ? day.punches.map((p) => p.time ?? "00:00")
         : [day.schedule.entry || "08:00"],
+      types: day.punches.map((p) => p.punch_type),
       reason: "",
       // Periodo fechado bloqueia a edicao, mas o gestor precisa ainda ler as batidas.
       locked: day.closed,
     });
+    setCartaoChosen([]);
     setCartaoAuditDate(day.date);
     setCartaoDialogOpen(true);
   };
 
   const saveCartaoDay = async () => {
-    const times = cartaoForm.times.map((t) => String(t).slice(0, 5)).filter(Boolean);
+    const filled = cartaoForm.times.map((t, i) => ({ time: String(t).slice(0, 5), type: cartaoTypes[i] })).filter((p) => p.time);
+    const times = filled.map((p) => p.time);
     if (!times.length) {
       toast({ title: "Informe ao menos uma batida", variant: "destructive" });
       return;
@@ -315,6 +331,7 @@ export default function RHPonto() {
         employee_id: cartaoEmployee,
         date: cartaoForm.date,
         times,
+        types: filled.map((p) => p.type),
         reason: cartaoForm.reason.trim(),
       });
       setCartaoDialogOpen(false);
@@ -1452,31 +1469,42 @@ export default function RHPonto() {
               <div className="space-y-2 mt-1">
                 {cartaoForm.times.map((t, i) => (
                   <div key={i} className="flex items-center gap-2">
-                    <Badge variant="outline" className="w-32 justify-center text-[10px]">
-                      {cartaoForm.times.length === 1
-                        ? 'Entrada / saída'
-                        : i === 0 ? 'Entrada' : i === cartaoForm.times.length - 1 ? 'Saída' : i % 2 === 1 ? 'Saída intervalo' : 'Retorno'}
-                    </Badge>
+                    <Select
+                      value={cartaoTypes[i]} disabled={cartaoForm.locked}
+                      onValueChange={(v) => {
+                        setCartaoChosen((c) => cartaoForm.times.map((_, idx) => idx === i || Boolean(c[idx])));
+                        setCartaoForm((f) => ({ ...f, types: f.times.map((_, idx) => (idx === i ? v : f.types[idx] || '')) }));
+                      }}
+                    >
+                      <SelectTrigger className="w-44 shrink-0" aria-label={`Tipo da batida ${i + 1}`}><SelectValue placeholder="Tipo" /></SelectTrigger>
+                      <SelectContent>
+                        {Object.entries(DAY_PUNCH_TYPES).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
+                        {cartaoTypes[i] && !DAY_PUNCH_TYPES[cartaoTypes[i]] && (
+                          <SelectItem value={cartaoTypes[i]}>{PUNCH_LABELS[cartaoTypes[i]] || cartaoTypes[i]}</SelectItem>
+                        )}
+                      </SelectContent>
+                    </Select>
                     <Input
                       type="time" step="1" value={t} disabled={cartaoForm.locked}
-                      onChange={e => setCartaoForm(f => {
-                        const times = [...f.times];
-                        times[i] = e.target.value;
-                        return { ...f, times };
-                      })}
+                      onChange={e => editCartaoTimes(cartaoForm.times.map((x, idx) => (idx === i ? e.target.value : x)))}
                     />
                     <Button
                       variant="ghost" size="sm" className="h-8 w-8 p-0" disabled={cartaoForm.locked || cartaoForm.times.length <= 1}
-                      onClick={() => setCartaoForm(f => ({ ...f, times: f.times.filter((_, idx) => idx !== i) }))}
+                      onClick={() => {
+                        const keep = <T,>(list: T[]) => list.filter((_, idx) => idx !== i);
+                        const chosen = cartaoForm.times.map((_, idx) => Boolean(cartaoChosen[idx]));
+                        const types = cartaoForm.times.map((_, idx) => cartaoForm.types[idx] || '');
+                        editCartaoTimes(keep(cartaoForm.times), keep(chosen), keep(types));
+                      }}
                     ><Trash2 className="h-3.5 w-3.5" /></Button>
                   </div>
                 ))}
               </div>
               <Button
                 variant="outline" size="sm" className="mt-2" disabled={cartaoForm.locked || cartaoForm.times.length >= 8}
-                onClick={() => setCartaoForm(f => ({ ...f, times: [...f.times, ''] }))}
+                onClick={() => editCartaoTimes([...cartaoForm.times, ''])}
               ><Plus className="h-3.5 w-3.5" /> Adicionar batida</Button>
-              <p className="text-[11px] text-muted-foreground mt-1">O tipo de cada batida é definido pela ordem: a primeira é entrada e a última é saída.</p>
+              <p className="text-[11px] text-muted-foreground mt-1">O sistema sugere o tipo pelo horário. Confira e troque se precisar: a volta do almoço é Retorno intervalo.</p>
             </div>
             <div>
               <Label>Motivo da correção *</Label>

@@ -444,7 +444,7 @@ export function useCartaoPonto(filters?: { employee_id?: string; start?: string;
 export function useCartaoPontoUpdate() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (payload: { employee_id: string; date: string; times: string[]; reason: string }) =>
+    mutationFn: (payload: { employee_id: string; date: string; times: string[]; types?: string[]; reason: string }) =>
       api<{ ok: boolean; date: string; times: string[]; previous: number }>('/api/rh/ponto/cartao', {
         method: 'PUT',
         body: payload,

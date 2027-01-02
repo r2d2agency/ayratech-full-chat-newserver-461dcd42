@@ -1332,6 +1332,9 @@ router.get('/consolidated-timesheet', async (req, res) => {
 
 const CARTAO_MAX_PUNCHES = 8;
 const CARTAO_TIME_RE = /^\d{1,2}:\d{2}$/;
+const CARTAO_TYPE_LABELS = {
+  entrada: 'Entrada', saida_intervalo: 'Saída intervalo', retorno_intervalo: 'Retorno', saida: 'Saída', extraordinaria: 'Extra', ajuste: 'Ajuste',
+};
 
 function saoPauloTodayStr() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
@@ -1959,11 +1962,20 @@ router.put('/ponto/cartao', async (req, res) => {
   if (list.length > CARTAO_MAX_PUNCHES) {
     return res.status(400).json({ error: `Máximo de ${CARTAO_MAX_PUNCHES} batidas por dia` });
   }
-  const cleaned = list
-    .map((t) => (t == null ? '' : String(t).trim()))
-    .filter((t) => t !== '')
-    // O tipo de cada batida vem da posição: fora de ordem, trocava os tipos.
-    .sort((a, b) => a.padStart(5, '0').localeCompare(b.padStart(5, '0')));
+  // types acompanha times, na mesma ordem. Sem ele (painel antigo) ou em branco,
+  // o tipo sai da posição do horário no dia.
+  const types = Array.isArray(req.body?.types) ? req.body.types : [];
+  const entries = list
+    .map((t, i) => ({ time: t == null ? '' : String(t).trim(), type: types[i] || null }))
+    .filter((p) => p.time !== '')
+    // Fora de ordem, a posição trocava os tipos.
+    .sort((a, b) => a.time.padStart(5, '0').localeCompare(b.time.padStart(5, '0')));
+  const cleaned = entries.map((p) => p.time);
+  for (const p of entries) {
+    if (p.type && !Object.hasOwn(CARTAO_TYPE_LABELS, p.type)) {
+      return res.status(400).json({ error: 'Tipo de batida inválido' });
+    }
+  }
   for (const t of cleaned) {
     if (!CARTAO_TIME_RE.test(t)) {
       return res.status(400).json({ error: `Horário inválido: "${t}". Use HH:MM.` });
@@ -2002,7 +2014,13 @@ router.put('/ponto/cartao', async (req, res) => {
       [employee_id, orgId, date]
     );
     const previous = before.rows[0]?.punches || [];
-    const oldLabel = previous.map((p) => instantToSaoPauloClock(p.punched_at)).filter(Boolean).join(', ');
+    const finalTypes = entries.map((p, i) => p.type || punchTypeAt(cleaned, i));
+    const oldTimes = previous.map((p) => instantToSaoPauloClock(p.punched_at)).filter(Boolean);
+    // Só o tipo mudou: sem ele no histórico, o antes e o depois ficavam iguais.
+    const onlyTypes = oldTimes.join() === cleaned.map((t) => t.padStart(5, '0')).join()
+      && previous.some((p, i) => p.punch_type !== finalTypes[i]);
+    const label = (times, kinds) => times.map((t, i) => (onlyTypes ? `${t} ${CARTAO_TYPE_LABELS[kinds[i]] || kinds[i]}` : t)).join(', ');
+    const oldLabel = label(oldTimes, previous.map((p) => p.punch_type));
 
     // Replace the day wholesale: a half-updated punch set is what makes the
     // totals disagree with what the manager sees.
@@ -2022,11 +2040,11 @@ router.put('/ponto/cartao', async (req, res) => {
             sync_status, justification, manual_adjustment, adjustment_reason, adjusted_by, adjusted_at)
          VALUES ($1, $2, $3, (($4::date + $5::time) AT TIME ZONE 'America/Sao_Paulo'), 'manual', $6,
                  'synced', $7, true, $7, $6, NOW())`,
-        [orgId, employee_id, punchTypeAt(cleaned, i), date, cleaned[i], req.userId, String(reason).trim()]
+        [orgId, employee_id, finalTypes[i], date, cleaned[i], req.userId, String(reason).trim()]
       );
     }
 
-    const newLabel = cleaned.join(', ');
+    const newLabel = label(cleaned, finalTypes);
     await auditLog(
       orgId, 'time_punch', employee_id, 'update',
       [{ field: `times:${date}`, oldVal: oldLabel, newVal: newLabel }],
